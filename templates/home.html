@@ -67,6 +67,16 @@
                             <ul id="search-suggestions" class="search-suggestions"></ul>
                             <button type="submit" class="search-submit">Explore</button>
                         </div>
+                        <div class="exchange-selector" role="radiogroup" aria-label="Preferred exchange">
+                            <label class="exchange-option">
+                                <input type="radio" name="exchange" value="NSE" {% if selected_exchange|default('NSE') == 'NSE' %}checked{% endif %}>
+                                <span>NSE</span>
+                            </label>
+                            <label class="exchange-option">
+                                <input type="radio" name="exchange" value="BSE" {% if selected_exchange|default('NSE') == 'BSE' %}checked{% endif %}>
+                                <span>BSE</span>
+                            </label>
+                        </div>
                     </form>
                     <div id="search-preview" class="search-preview card hidden">
                         <div class="preview-heading">
@@ -107,7 +117,7 @@
                 </div>
                 <div class="trending-grid">
                     {% for stock in trending_stocks %}
-                    <a href="/dashboard?symbol={{ stock.symbol }}" class="trending-card">
+                    <a href="/dashboard?symbol={{ stock.symbol }}&exchange={{ selected_exchange }}" class="trending-card">
                         <div class="trend-card-top">
                             <div class="stock-symbol">{{ stock.symbol }}</div>
                             <span class="stock-sector">{{ stock.sector }}</span>
@@ -134,7 +144,8 @@
     </div>
 
     <script>
-        const stockList = ['RELIANCE', 'TCS', 'INFY', 'HDFC', 'BAJAJFINSV', 'HINDUNILVR', 'LT', 'ASIANPAINT', 'AXISBANK', 'HCLTECH', 'ONGC', 'CDSL', 'WIPRO', 'MARUTI', 'BHARTIARTL', 'SBIN', 'ICICIBANK', 'KOTAKBANK', 'BAJAJFINSV', 'SUNPHARMA', 'TECHM', 'POWERGRID', 'JSWSTEEL', 'ADANIGREEN', 'TATASTEEL', 'GRASIM', 'BPCL', 'IOCL', 'APOLLOHOSP', 'DRREDDY'];
+        const fallbackStockSymbols = ['RELIANCE', 'TCS', 'INFY', 'HDFC', 'BAJAJFINSV', 'HINDUNILVR', 'LT', 'ASIANPAINT', 'AXISBANK', 'HCLTECH', 'ONGC', 'CDSL', 'WIPRO', 'MARUTI', 'BHARTIARTL', 'SBIN', 'ICICIBANK', 'KOTAKBANK', 'SUNPHARMA', 'TECHM', 'POWERGRID', 'JSWSTEEL', 'ADANIGREEN', 'TATASTEEL', 'GRASIM', 'BPCL', 'IOCL', 'APOLLOHOSP', 'DRREDDY'];
+        let stockList = [...fallbackStockSymbols];
         const homeMarketIndices = {{ market_indices | tojson }};
         const homeTrendingSymbols = {{ trending_stocks | map(attribute='symbol') | list | tojson }};
 
@@ -144,6 +155,26 @@
                 clearTimeout(timer);
                 timer = setTimeout(() => fn(...args), delay);
             };
+        }
+
+        function getSelectedExchange() {
+            const selected = document.querySelector('input[name="exchange"]:checked');
+            return selected ? selected.value : 'NSE';
+        }
+
+        function loadExchangeSymbols(exchange = 'NSE') {
+            fetch(`/exchange_symbols?exchange=${encodeURIComponent(exchange)}`)
+                .then(response => response.ok ? response.json() : Promise.reject(response))
+                .then(data => {
+                    if (Array.isArray(data.symbols) && data.symbols.length) {
+                        stockList = data.symbols;
+                    } else {
+                        stockList = [...fallbackStockSymbols];
+                    }
+                })
+                .catch(() => {
+                    stockList = [...fallbackStockSymbols];
+                });
         }
 
         function updateSearchPreview(data) {
@@ -176,13 +207,18 @@
             }
         }
 
+        function getSelectedExchange() {
+            const selected = document.querySelector('input[name="exchange"]:checked');
+            return selected ? selected.value : 'NSE';
+        }
+
         function refreshSearchPreview(symbol) {
             if (!symbol) {
                 hideSearchPreview();
                 return;
             }
 
-            fetch(`/stock_data?symbol=${encodeURIComponent(symbol)}&period=1d`)
+            fetch(`/stock_data?symbol=${encodeURIComponent(symbol)}&period=1d&exchange=${encodeURIComponent(getSelectedExchange())}`)
                 .then(response => response.ok ? response.json() : Promise.reject(response))
                 .then(data => {
                     if (data.error) {
@@ -256,6 +292,10 @@
 
         // Initialize autocomplete
         setupAutocomplete('stock-search-input', 'search-suggestions');
+        loadExchangeSymbols(getSelectedExchange());
+        document.querySelectorAll('input[name="exchange"]').forEach(radio => {
+            radio.addEventListener('change', () => loadExchangeSymbols(getSelectedExchange()));
+        });
 
         function toggleTheme() {
             const body = document.body;
