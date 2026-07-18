@@ -34,6 +34,16 @@
                         <button class="search-submit" type="submit">Search</button>
                     </div>
                 </label>
+                <div class="exchange-selector" role="radiogroup" aria-label="Preferred exchange">
+                    <label class="exchange-option">
+                        <input type="radio" name="exchange" value="NSE" {% if selected_exchange|default('NSE') == 'NSE' %}checked{% endif %}>
+                        <span>NSE</span>
+                    </label>
+                    <label class="exchange-option">
+                        <input type="radio" name="exchange" value="BSE" {% if selected_exchange|default('NSE') == 'BSE' %}checked{% endif %}>
+                        <span>BSE</span>
+                    </label>
+                </div>
                 <label>
                     <span>Stock Name</span>
                     <input class="home-search-input" type="text" value="{{ stock_data_list[0].stock_profile.company_name }}" readonly>
@@ -83,7 +93,7 @@
                                 </div>
                             </div>
                             <div class="stock-summary-meta">
-                                <span>BSE: Today, {{ stock.market_time or 'N/A' }}</span>
+                                <span>{{ stock.stock_profile.exchange|default('NSE') }}: Today, {{ stock.market_time or 'N/A' }}</span>
                             </div>
                             <div class="stock-summary-grid">
                                 <div class="summary-item">
@@ -267,7 +277,8 @@
     </div>
 
     <script>
-        const stockList = ['RELIANCE', 'TCS', 'INFY', 'HDFC', 'BAJAJFINSV', 'HINDUNILVR', 'LT', 'ASIANPAINT', 'AXISBANK', 'HCLTECH', 'ONGC', 'CDSL', 'WIPRO', 'MARUTI', 'BHARTIARTL', 'SBIN', 'ICICIBANK', 'KOTAKBANK', 'BAJAJFINSV', 'SUNPHARMA', 'TECHM', 'POWERGRID', 'JSWSTEEL', 'ADANIGREEN', 'TATASTEEL', 'GRASIM', 'BPCL', 'IOCL', 'APOLLOHOSP', 'DRREDDY'];
+        const fallbackStockSymbols = ['RELIANCE', 'TCS', 'INFY', 'HDFC', 'BAJAJFINSV', 'HINDUNILVR', 'LT', 'ASIANPAINT', 'AXISBANK', 'HCLTECH', 'ONGC', 'CDSL', 'WIPRO', 'MARUTI', 'BHARTIARTL', 'SBIN', 'ICICIBANK', 'KOTAKBANK', 'SUNPHARMA', 'TECHM', 'POWERGRID', 'JSWSTEEL', 'ADANIGREEN', 'TATASTEEL', 'GRASIM', 'BPCL', 'IOCL', 'APOLLOHOSP', 'DRREDDY'];
+        let stockList = [...fallbackStockSymbols];
 
         // Setup autocomplete for both home and dashboard search
         function setupAutocomplete(inputId, suggestionsId) {
@@ -312,8 +323,43 @@
             });
         }
 
+        function loadExchangeSymbols(exchange = 'NSE') {
+            fetch(`/exchange_symbols?exchange=${encodeURIComponent(exchange)}`)
+                .then(response => response.ok ? response.json() : Promise.reject(response))
+                .then(data => {
+                    if (Array.isArray(data.symbols) && data.symbols.length) {
+                        stockList = data.symbols;
+                    } else {
+                        stockList = [...fallbackStockSymbols];
+                    }
+                })
+                .catch(() => {
+                    stockList = [...fallbackStockSymbols];
+                });
+        }
+
         // Initialize autocomplete for dashboard search
         setupAutocomplete('dashboard-stock-search', 'dashboard-search-suggestions');
+        loadExchangeSymbols(getSelectedExchange());
+        document.querySelectorAll('input[name="exchange"]').forEach(radio => {
+            radio.addEventListener('change', () => loadExchangeSymbols(getSelectedExchange()));
+        });
+        
+        // Handle dashboard form submission to preserve exchange selection
+        const dashboardForm = document.getElementById('dashboard-form');
+        if (dashboardForm) {
+            dashboardForm.addEventListener('submit', (e) => {
+                const exchange = getSelectedExchange();
+                const input = document.createElement('input');
+                input.type = 'hidden';
+                input.name = 'exchange';
+                input.value = exchange;
+                if (!dashboardForm.querySelector('input[name="exchange"][type="hidden"]')) {
+                    dashboardForm.appendChild(input);
+                }
+            });
+        }
+        
         const chartState = {};
 
         function formatPercentValue(value) {
@@ -447,6 +493,13 @@
             setText('promoter-stake', data.company_essentials.promoter_holding);
             setText('market-state', data.stock_profile.market_state);
             setText('market-time', data.market_time);
+            
+            // Update the exchange label in the meta section
+            const metaElement = document.querySelector(`.stock-summary-meta span`);
+            if (metaElement) {
+                const exchange = data.stock_profile.exchange || 'NSE';
+                metaElement.textContent = `${exchange}: Today, ${data.market_time || 'N/A'}`;
+            }
             setText('value-updated', data.value_updated_at || '--');
             setText('week-high', data.price_summary.week_high);
             setText('week-low', data.price_summary.week_low);
@@ -482,8 +535,13 @@
             }
         }
 
+        function getSelectedExchange() {
+            const selected = document.querySelector('input[name="exchange"]:checked');
+            return selected ? selected.value : 'NSE';
+        }
+
         function refreshStockData(symbol, period = '1y') {
-            fetch(`/stock_data?symbol=${symbol}&period=${period}`)
+            fetch(`/stock_data?symbol=${symbol}&period=${period}&exchange=${encodeURIComponent(getSelectedExchange())}`)
                 .then(response => response.ok ? response.json() : Promise.reject(response))
                 .then(data => {
                     if (data.error) return;
@@ -523,7 +581,7 @@
             chartState[symbol] = chartState[symbol] || { chartType: 'price' };
             chartState[symbol].period = period;
 
-            fetch(`/chart_data?symbol=${symbol}&period=${period}`)
+            fetch(`/chart_data?symbol=${symbol}&period=${period}&exchange=${encodeURIComponent(getSelectedExchange())}`)
                 .then(response => response.json())
                 .then(data => {
                     chartState[symbol].histData = data.hist_json;
@@ -539,6 +597,15 @@
         updateReturn('{{ stock.symbol }}', initialData_{{ stock.symbol }}, '1y');
         startLiveRefresh('{{ stock.symbol }}', '1y');
         {% endfor %}
+
+        // Setup exchange selection auto-refresh
+        document.querySelectorAll('input[name="exchange"]').forEach(radio => {
+            radio.addEventListener('change', () => {
+                {% for stock in stock_data_list %}
+                refreshStockData('{{ stock.symbol }}', chartState['{{ stock.symbol }}']?.period || '1y');
+                {% endfor %}
+            });
+        });
 
         function toggleTheme() {
             const body = document.body;
