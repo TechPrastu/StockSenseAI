@@ -617,6 +617,17 @@
             });
         });
 
+        function toggleTheme() {
+            const body = document.body;
+            body.classList.toggle('dark');
+            body.classList.toggle('light');
+            const currentTheme = body.classList.contains('dark') ? 'dark' : 'light';
+            localStorage.setItem('theme', currentTheme);
+            document.querySelectorAll('.theme-toggle').forEach(btn => {
+                btn.textContent = currentTheme === 'dark' ? '☀️' : '🌙';
+            });
+        });
+
         document.title = 'StockSense AI | Dashboard';
     </script>
 </body>
