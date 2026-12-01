@@ -87,7 +87,6 @@ def get_stock_predictor():
 
 def add_recent_search(symbol):
     """Add a symbol to recent searches, keeping only unique entries."""
-    global _recent_searches
     symbol_upper = _normalize_symbol(symbol)
     if not symbol_upper:
         return
