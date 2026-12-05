@@ -36,6 +36,7 @@
                     </div>
                 </label>
                 <div class="exchange-selector" role="radiogroup" aria-label="Preferred exchange">
+                    <span class="exchange-label">Exchange</span>
                     <label class="exchange-option">
                         <input type="radio" name="exchange" value="NSE" {% if selected_exchange|default('NSE') == 'NSE' %}checked{% endif %}>
                         <span>NSE</span>
@@ -46,8 +47,16 @@
                     </label>
                 </div>
                 <label>
+                    <span>Trade horizon</span>
+                    <select class="analysis-timeframe" name="timeframe" aria-label="Trade horizon">
+                        {% for value, label in timeframe_labels.items() %}
+                        <option value="{{ value }}" {% if timeframe == value %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </label>
+                <label>
                     <span>Company name</span>
-                    <input class="home-search-input" type="text" value="{{ stock_data_list[0].stock_profile.company_name }}" aria-readonly="true" readonly>
+                    <output class="company-name-value">{{ stock_data_list[0].stock_profile.company_name }}</output>
                 </label>
             </form>
         </header>
@@ -236,6 +245,136 @@
                 </section>
             </section>
             {% endfor %}
+
+            <section class="techno-fundamental-section card" aria-labelledby="techno-fundamental-title">
+                <div class="analysis-heading">
+                    <div>
+                        <span class="hero-tag">Techno-Fundamental Report</span>
+                        <h2 id="techno-fundamental-title">{{ stock_data_list[0].stock_profile.company_name }}</h2>
+                        <p>{{ stock_data_list[0].stock_profile.exchange or selected_exchange }}: {{ symbol }} · {{ timeframe_labels[timeframe] }}</p>
+                    </div>
+                    <div class="verdict-badge verdict-{{ techno_fundamental.decision | lower | replace(' ', '-') }}">
+                        {{ techno_fundamental.decision }}
+                    </div>
+                </div>
+
+                <div class="analysis-grid">
+                    <article class="analysis-card">
+                        <div class="analysis-card-heading">
+                            <span>01</span>
+                            <h3>Business Moat & Fundamental Quality</h3>
+                        </div>
+                        <details class="business-summary">
+                            <summary>
+                                <span>Business model</span>
+                                <strong>View company overview</strong>
+                            </summary>
+                            <p>{{ stock_data_list[0].stock_profile.summary or 'Business summary unavailable.' }}</p>
+                        </details>
+                        <div class="analysis-subgrid">
+                            <div><span>Sector / Industry</span><strong>{{ stock_data_list[0].stock_profile.sector or 'N/A' }} / {{ stock_data_list[0].stock_profile.industry or 'N/A' }}</strong></div>
+                            <div><span>ROCE / ROE</span><strong>{{ techno_fundamental.roce }} / {{ techno_fundamental.roe }}</strong></div>
+                            <div><span>Promoter holding</span><strong>{{ techno_fundamental.promoter_holding }}</strong></div>
+                            <div><span>Market cap / debt</span><strong>{{ techno_fundamental.market_cap }} / {{ techno_fundamental.debt }}</strong></div>
+                            <div><span>5Y sales / profit CAGR</span><strong>{{ techno_fundamental.sales_growth }} / {{ techno_fundamental.profit_growth }}</strong></div>
+                        </div>
+                        <p class="analysis-note">Debt-to-equity, interest coverage, cash-flow conversion, promoter pledging, working capital, and detailed filing commentary are not available from the current market-data feed.</p>
+                    </article>
+
+                    <article class="analysis-card">
+                        <div class="analysis-card-heading">
+                            <span>02</span>
+                            <h3>Valuation & Margin of Safety</h3>
+                        </div>
+                        <div class="metric-pills">
+                            <div><span>Current P/E</span><strong>{% if techno_fundamental.pe_ratio is not none %}{{ techno_fundamental.pe_ratio | round(2) }}x{% else %}N/A{% endif %}</strong></div>
+                            <div><span>P/B</span><strong>{% if techno_fundamental.pb_ratio is not none %}{{ techno_fundamental.pb_ratio | round(2) }}x{% else %}N/A{% endif %}</strong></div>
+                            <div><span>5Y median P/E</span><strong>N/A</strong></div>
+                            <div><span>PEG ratio</span><strong>N/A</strong></div>
+                        </div>
+                        <p class="analysis-note">Valuation verdict is provisional until 5-year median P/E, peer multiples, EV/EBITDA or P/B for financials, and verified expected earnings growth are supplied.</p>
+                    </article>
+
+                    <article class="analysis-card">
+                        <div class="analysis-card-heading">
+                            <span>03</span>
+                            <h3>Bull vs. Bear Case</h3>
+                        </div>
+                        <div class="bull-bear-grid">
+                            <div class="bull-case">
+                                <h4>3 Bull Catalysts</h4>
+                                <ol>
+                                    <li>A close above the {% if techno_fundamental.resistance is not none %}₹{{ techno_fundamental.resistance | round(2) }}{% else %}unavailable{% endif %} resistance with confirmation volume.</li>
+                                    <li>20-DMA to 50-DMA to 200-DMA bullish alignment with sustained closing strength.</li>
+                                    <li>Verified earnings-growth acceleration and re-rating toward peer or historical valuation.</li>
+                                </ol>
+                            </div>
+                            <div class="bear-case">
+                                <h4>3 Bear Risks</h4>
+                                <ol>
+                                    <li>A close below {% if techno_fundamental.stop_loss is not none %}₹{{ techno_fundamental.stop_loss | round(2) }}{% else %}the unavailable{% endif %} invalidation level.</li>
+                                    <li>Valuation or growth assumptions remain unverified in the current market-data feed.</li>
+                                    <li>Weak balance sheet, governance, margin, or sector conditions may emerge in latest filings.</li>
+                                </ol>
+                            </div>
+                        </div>
+                    </article>
+
+                    <article class="analysis-card">
+                        <div class="analysis-card-heading">
+                            <span>04</span>
+                            <h3>Technical Trend & Momentum</h3>
+                        </div>
+                        <div class="technical-grid">
+                            <div><span>CMP</span><strong>{% if techno_fundamental.cmp is not none %}₹{{ techno_fundamental.cmp | round(2) }}{% else %}N/A{% endif %}</strong></div>
+                            <div><span>20-DMA</span><strong>{% if techno_fundamental.dma20 is not none %}₹{{ techno_fundamental.dma20 | round(2) }}{% else %}N/A{% endif %}</strong></div>
+                            <div><span>50-DMA</span><strong>{% if techno_fundamental.dma50 is not none %}₹{{ techno_fundamental.dma50 | round(2) }}{% else %}N/A{% endif %}</strong></div>
+                            <div><span>200-DMA</span><strong>{% if techno_fundamental.dma200 is not none %}₹{{ techno_fundamental.dma200 | round(2) }}{% else %}N/A{% endif %}</strong></div>
+                            <div><span>RSI (14)</span><strong>{% if techno_fundamental.rsi is not none %}{{ techno_fundamental.rsi | round(1) }}{% else %}N/A{% endif %}</strong></div>
+                            <div><span>Volume</span><strong>{{ techno_fundamental.volume_trend }}</strong></div>
+                        </div>
+                        <p><strong>Trend:</strong> {{ techno_fundamental.ma_status }}</p>
+                        <p><strong>Momentum:</strong> {{ techno_fundamental.rsi_note }}. <strong>Timing:</strong> {{ techno_fundamental.timing }}.</p>
+                        <p><strong>Pattern:</strong> {{ techno_fundamental.chart_pattern }}</p>
+                    </article>
+
+                    <article class="analysis-card">
+                        <div class="analysis-card-heading">
+                            <span>05</span>
+                            <h3>Actionable Trade Plan</h3>
+                        </div>
+                        <div class="trade-plan-grid">
+                            <div><span>Ideal entry zone</span><strong>{% if techno_fundamental.support is not none and techno_fundamental.cmp is not none %}₹{{ techno_fundamental.support | round(2) }} – ₹{{ techno_fundamental.cmp | round(2) }}{% else %}N/A{% endif %}</strong></div>
+                            <div><span>Stop-loss</span><strong>{% if techno_fundamental.stop_loss is not none %}Close below ₹{{ techno_fundamental.stop_loss | round(2) }}{% else %}N/A{% endif %}</strong></div>
+                            <div><span>Target 1</span><strong>{% if techno_fundamental.target1 is not none %}₹{{ techno_fundamental.target1 | round(2) }}{% else %}N/A{% endif %}</strong></div>
+                            <div><span>Target 2</span><strong>{% if techno_fundamental.target2 is not none %}₹{{ techno_fundamental.target2 | round(2) }}{% else %}N/A{% endif %}</strong></div>
+                        </div>
+                        <div class="rr-strip">
+                            <div><span>Downside risk</span><strong>{% if techno_fundamental.downside_pct is not none %}-{{ techno_fundamental.downside_pct | round(2) }}%{% else %}N/A{% endif %}</strong></div>
+                            <div><span>Upside to T1</span><strong>{% if techno_fundamental.upside_pct is not none %}+{{ techno_fundamental.upside_pct | round(2) }}%{% else %}N/A{% endif %}</strong></div>
+                            <div><span>Risk : Reward</span><strong>{% if techno_fundamental.risk_reward is not none %}1 : {{ techno_fundamental.risk_reward | round(2) }}{% else %}N/A{% endif %}</strong></div>
+                        </div>
+                        <p class="analysis-note">Use 50% near support and 50% only after a confirmed 3% move toward the next support/resistance. Skip the trade if the setup has R:R worse than 1:2.</p>
+                    </article>
+
+                    <article class="analysis-card verdict-card">
+                        <div class="analysis-card-heading">
+                            <span>06</span>
+                            <h3>Final Techno-Fundamental Verdict</h3>
+                        </div>
+                        <ul class="verdict-list">
+                            <li><strong>Business quality:</strong> {{ techno_fundamental.roe }} ROE / {{ techno_fundamental.roce }} ROCE available; deeper filing quality is N/A.</li>
+                            <li><strong>Valuation:</strong> {% if techno_fundamental.pe_ratio is not none %}P/E is {{ techno_fundamental.pe_ratio | round(2) }}x{% else %}P/E is unavailable{% endif %}; margin of safety cannot be confirmed without historical median and peer data.</li>
+                            <li><strong>Chart timing:</strong> {{ techno_fundamental.ma_status }}. {{ techno_fundamental.timing }}.</li>
+                        </ul>
+                        <div class="final-decision">
+                            <span>Decision</span>
+                            <strong>{{ techno_fundamental.decision }}</strong>
+                        </div>
+                    </article>
+                </div>
+                <p class="analysis-disclaimer">Not investment advice. Analysis is generated from available market data and calculated indicators; verify latest public filings before investing.</p>
+            </section>
 
             <section class="peer-section card">
                 <div class="section-heading">
