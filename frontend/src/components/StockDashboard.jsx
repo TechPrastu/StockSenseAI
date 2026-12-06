@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { finiteNumber, formatPrice, getJson } from '../api.js';
+import { formatPrice, getJson } from '../api.js';
 import AnalysisReport from './AnalysisReport.jsx';
 import SiteHeader from './SiteHeader.jsx';
 import StockChart from './StockChart.jsx';
@@ -27,16 +27,7 @@ function EssentialGrid({ title, items, className = '' }) {
   );
 }
 
-function InsightCards({ insight = {}, unavailable = false }) {
-  if (unavailable) {
-    return (
-      <section className="panel" aria-labelledby="insights-title">
-        <div className="panel-heading compact-heading"><h2 id="insights-title">AI insights</h2><span className="tag">Unavailable</span></div>
-        <p className="muted">AI predictions are withheld because no usable market data is available.</p>
-      </section>
-    );
-  }
-
+function InsightCards({ insight = {} }) {
   const items = [
     { icon: '↗', title: 'Breakout', text: insight.breakout_confirmation || 'Breakout confirmation unavailable.' },
     { icon: '◎', title: 'Direction', text: `${insight.direction || 'No direction available.'} ${insight.direction_symbol || ''}` },
@@ -96,10 +87,7 @@ function TopSearchedTable({ stocks = [] }) {
                     </td>
                     <td>{stock.name || 'N/A'}</td>
                     <td>{stock.sector || 'N/A'}</td>
-                    <td title={stock.data_status_message || ''}>
-                      {stock.price === 'N/A' ? 'N/A' : `₹${stock.price}`}
-                      {stock.data_status === 'stale' && <small className="table-data-status">Cached</small>}
-                    </td>
+                    <td>{stock.price === 'N/A' ? 'N/A' : `₹${stock.price}`}</td>
                     <td className={validChange ? (change >= 0 ? 'positive' : 'negative') : ''}>
                       {validChange ? `${change > 0 ? '+' : ''}${change.toFixed(2)}%` : 'N/A'}
                     </td>
@@ -209,17 +197,6 @@ export default function StockDashboard({ theme, onToggleTheme }) {
   const profile = stock.stock_profile || {};
   const essentials = stock.company_essentials || {};
   const summary = stock.price_summary || {};
-  const dataStatus = stock.data_status || 'unknown';
-  const hasMarketData = finiteNumber(stock.current_price) !== null
-    || (Array.isArray(stock.hist_json) && stock.hist_json.some((row) => finiteNumber(row?.Close) !== null));
-  const marketDataUnavailable = dataStatus === 'unavailable' || !hasMarketData;
-  const quoteLabel = stock.quote_status === 'provider'
-    ? 'Provider quote'
-    : stock.quote_status === 'historical'
-      ? 'Latest available close'
-      : stock.quote_status === 'unavailable'
-        ? 'Quote unavailable'
-        : 'Quote';
   const change = Number(stock.price_change);
   const priceChangeExists = stock.price_change != null && Number.isFinite(change);
 
@@ -261,16 +238,6 @@ export default function StockDashboard({ theme, onToggleTheme }) {
             No quote found on {dashboard.requested_exchange} for {symbol}; switched to {dashboard.selected_exchange}.
           </div>
         )}
-        {dataStatus !== 'available' && dataStatus !== 'unknown' && (
-          <div
-            className={`notice-banner data-status-banner ${dataStatus === 'unavailable' ? 'notice-error' : ''}`}
-            role="status"
-          >
-            <strong>{dataStatus === 'stale' ? 'Showing cached data. ' : dataStatus === 'partial' ? 'Partial market data. ' : 'Market data unavailable. '}</strong>
-            {stock.data_status_message || 'Some market-data fields could not be retrieved.'}
-            {stock.data_checked_at && <span> Last checked {stock.data_checked_at}.</span>}
-          </div>
-        )}
         {error && <div className="notice-banner notice-error" role="status">{error} Showing the last available data.</div>}
 
         <section className="stock-hero">
@@ -290,7 +257,7 @@ export default function StockDashboard({ theme, onToggleTheme }) {
           </div>
           <div className="quote-card">
             <div className="quote-topline">
-              <span>{quoteLabel}</span>
+              <span>Live quote</span>
               <span className="market-state">{profile.market_state || 'N/A'}</span>
             </div>
             <strong className="quote-price">{formatPrice(stock.current_price)}</strong>
@@ -302,7 +269,6 @@ export default function StockDashboard({ theme, onToggleTheme }) {
             <div className="quote-meta">
               <span>{profile.exchange || exchange} · {stock.market_time || 'Market time unavailable'}</span>
               <span>Updated {stock.value_updated_at || 'Awaiting update'}</span>
-              {stock.data_sources?.length > 0 && <span>Source: {stock.data_sources.join(', ')}</span>}
             </div>
             <div className="quote-range">
               <div><span>52-week high</span><strong>{summary.week_high || 'N/A'}</strong></div>
@@ -346,7 +312,7 @@ export default function StockDashboard({ theme, onToggleTheme }) {
               theme={theme}
               onPeriodChange={setActivePeriod}
             />
-            <InsightCards insight={dashboard?.insight} unavailable={marketDataUnavailable} />
+            <InsightCards insight={dashboard?.insight} />
           </div>
         </div>
 

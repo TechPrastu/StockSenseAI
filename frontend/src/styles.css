@@ -549,7 +549,6 @@ summary:focus-visible {
 
 .quote-preview {
   display: flex;
-  flex-wrap: wrap;
   min-height: 86px;
   align-items: center;
   justify-content: space-between;
@@ -589,13 +588,6 @@ summary:focus-visible {
 .preview-price span {
   font-size: 0.75rem;
   font-weight: 700;
-}
-
-.preview-data-status {
-  flex: 1 0 100%;
-  color: var(--amber);
-  font-size: 0.72rem;
-  line-height: 1.45;
 }
 
 .inline-error {
@@ -811,21 +803,6 @@ summary:focus-visible {
   font-size: 0.64rem;
 }
 
-.trend-status {
-  width: fit-content;
-  padding: 3px 7px;
-  border-radius: 999px;
-  background: rgba(245, 158, 11, 0.1);
-  color: var(--amber);
-  font-size: 0.62rem;
-  font-weight: 700;
-}
-
-.trend-status-unavailable {
-  background: var(--red-soft);
-  color: var(--red);
-}
-
 .site-footer {
   margin-top: 36px;
   padding: 18px 4px 8px;
@@ -905,17 +882,6 @@ summary:focus-visible {
   background: rgba(245, 158, 11, 0.09);
   color: var(--amber);
   font-size: 0.82rem;
-}
-
-.data-status-banner {
-  line-height: 1.55;
-}
-
-.table-data-status {
-  display: block;
-  margin-top: 3px;
-  color: var(--amber);
-  font-size: 0.65rem;
 }
 
 .notice-error {
@@ -1361,12 +1327,6 @@ summary:focus-visible {
   border-color: rgba(239, 68, 68, 0.28);
   background: var(--red-soft);
   color: var(--red);
-}
-
-.verdict-data-unavailable {
-  border-color: var(--border);
-  background: var(--surface-raised);
-  color: var(--muted);
 }
 
 .analysis-grid {

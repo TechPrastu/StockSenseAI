@@ -2,7 +2,6 @@ import os
 import sys
 import threading
 import unittest
-import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 

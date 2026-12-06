@@ -7,9 +7,9 @@
       "sector": "Technology",
       "price": "2546.00",
       "change": "1.84",
-      "updated_at": "2026-12-04 09:58:41"
+      "updated_at": "23:10:02 IST"
     },
-    "last_updated_at": "00:08:33 IST"
+    "last_updated_at": "23:10:02 IST"
   },
   "INFY": {
     "count": 7,
@@ -19,9 +19,9 @@
       "sector": "Technology",
       "price": "1171.30",
       "change": "1.69",
-      "updated_at": "2026-12-04 09:58:41"
+      "updated_at": "23:10:02 IST"
     },
-    "last_updated_at": "00:08:33 IST"
+    "last_updated_at": "23:10:02 IST"
   },
   "RELIANCE": {
     "count": 2,
@@ -36,16 +36,16 @@
     "last_updated_at": "08:51:51 IST"
   },
   "BSE": {
-    "count": 9,
-    "last_searched_at": "00:07:34 IST",
+    "count": 7,
+    "last_searched_at": "22:43:41 IST",
     "fallback": {
       "name": "BSE Limited",
       "sector": "Financial Services",
       "price": "4121.40",
       "change": "1.05",
-      "updated_at": "2026-12-04 09:58:46"
+      "updated_at": "23:10:02 IST"
     },
-    "last_updated_at": "00:08:33 IST"
+    "last_updated_at": "23:10:02 IST"
   },
   "CDSL": {
     "count": 1,
@@ -146,9 +146,9 @@
       "sector": "Financial Services",
       "price": "2322.85",
       "change": "0.09",
-      "updated_at": "2026-12-04 10:29:58"
+      "updated_at": "23:10:02 IST"
     },
-    "last_updated_at": "00:08:33 IST"
+    "last_updated_at": "23:10:02 IST"
   },
   "AYM SYNTEX": {
     "count": 1,
@@ -169,9 +169,9 @@
       "sector": "Consumer Cyclical",
       "price": "253.95",
       "change": "-0.76",
-      "updated_at": "2026-12-04 09:59:08"
+      "updated_at": "23:10:02 IST"
     },
-    "last_updated_at": "00:08:33 IST"
+    "last_updated_at": "23:10:02 IST"
   },
   "AARTECH": {
     "count": 1,
@@ -185,65 +185,10 @@
     }
   },
   "GROWW": {
-    "count": 2,
-    "last_searched_at": "23:39:11 IST",
+    "count": 1,
+    "last_searched_at": "23:09:59 IST",
     "fallback": {
       "name": "GROWW",
-      "sector": "N/A",
-      "price": "N/A",
-      "change": "0.00",
-      "updated_at": "--"
-    }
-  },
-  "AEQUS": {
-    "count": 1,
-    "last_searched_at": "23:40:20 IST",
-    "fallback": {
-      "name": "AEQUS",
-      "sector": "N/A",
-      "price": "N/A",
-      "change": "0.00",
-      "updated_at": "--"
-    }
-  },
-  "NIBE": {
-    "count": 1,
-    "last_searched_at": "23:40:57 IST",
-    "fallback": {
-      "name": "NIBE",
-      "sector": "N/A",
-      "price": "N/A",
-      "change": "0.00",
-      "updated_at": "--"
-    }
-  },
-  "NSDL": {
-    "count": 2,
-    "last_searched_at": "00:06:44 IST",
-    "fallback": {
-      "name": "NSDL",
-      "sector": "N/A",
-      "price": "N/A",
-      "change": "0.00",
-      "updated_at": "--"
-    }
-  },
-  "RELAXO": {
-    "count": 1,
-    "last_searched_at": "00:07:51 IST",
-    "fallback": {
-      "name": "RELAXO",
-      "sector": "N/A",
-      "price": "N/A",
-      "change": "0.00",
-      "updated_at": "--"
-    }
-  },
-  "INOXINDIA": {
-    "count": 1,
-    "last_searched_at": "00:08:31 IST",
-    "fallback": {
-      "name": "INOXINDIA",
       "sector": "N/A",
       "price": "N/A",
       "change": "0.00",

@@ -20,10 +20,7 @@ function Metric({ label, value }) {
 
 export default function AnalysisReport({ report = {}, stock = {}, timeframeLabel = 'Swing trade (2–8 weeks)' }) {
   const profile = stock.stock_profile || {};
-  const hasMarketData = finiteNumber(stock.current_price) !== null
-    || (Array.isArray(stock.hist_json) && stock.hist_json.some((row) => finiteNumber(row?.Close) !== null));
-  const dataUnavailable = stock.data_status === 'unavailable' || !hasMarketData;
-  const decision = dataUnavailable ? 'DATA UNAVAILABLE' : report.decision || 'WAIT FOR DIP';
+  const decision = report.decision || 'WAIT FOR DIP';
   const decisionClass = decision.toLowerCase().replaceAll(' ', '-');
   const pe = finiteNumber(report.pe_ratio);
   const pb = finiteNumber(report.pb_ratio);
@@ -45,11 +42,6 @@ export default function AnalysisReport({ report = {}, stock = {}, timeframeLabel
         </div>
         <span className={`verdict-badge verdict-${decisionClass}`}>{decision}</span>
       </div>
-      {dataUnavailable && (
-        <p className="analysis-note data-unavailable" role="status">
-          Trade timing and verdict are withheld because no usable market data is available.
-        </p>
-      )}
 
       <div className="analysis-grid">
         <article className="analysis-card">

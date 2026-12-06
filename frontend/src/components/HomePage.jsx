@@ -8,11 +8,6 @@ function TrendCard({ stock, exchange }) {
   const change = Number(stock.change);
   const hasChange = Number.isFinite(change);
   const positive = hasChange && change >= 0;
-  const statusLabel = {
-    partial: 'Partial data',
-    stale: 'Cached data',
-    unavailable: 'Unavailable',
-  }[stock.data_status];
   const params = new URLSearchParams({ symbol: stock.symbol, exchange });
 
   return (
@@ -29,14 +24,6 @@ function TrendCard({ stock, exchange }) {
         </span>
       </div>
       <span className="trend-updated">Updated {stock.updated_at || 'Awaiting update'}</span>
-      {statusLabel && (
-        <span
-          className={`trend-status trend-status-${stock.data_status}`}
-          title={stock.data_status_message || statusLabel}
-        >
-          {statusLabel}
-        </span>
-      )}
     </a>
   );
 }
@@ -92,8 +79,6 @@ export default function HomePage({ theme, onToggleTheme }) {
           price: quote.current_price == null ? stock.price : Number(quote.current_price).toFixed(2),
           change,
           updated_at: quote.value_updated_at || stock.updated_at,
-          data_status: quote.data_status || stock.data_status,
-          data_status_message: quote.data_status_message || stock.data_status_message,
         };
       }));
     }
