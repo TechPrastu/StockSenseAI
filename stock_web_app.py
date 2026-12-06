@@ -5,7 +5,6 @@ import time as time_module
 import json
 from pathlib import Path
 import os
-import contextlib
 
 app = Flask(__name__)
 _nse = None
@@ -53,17 +52,9 @@ STOCK_BASE_METADATA = {
 }
 
 
-def _is_production_mode():
-    return os.environ.get('STOCKSENSE_ENV', '').lower() == 'production'
-
-
 def _run_yf_call(callable_obj, *args, **kwargs):
-    """Run yfinance calls with stderr suppression only in production mode."""
-    if not _is_production_mode():
-        return callable_obj(*args, **kwargs)
-
-    with open(os.devnull, 'w', encoding='utf-8') as devnull, contextlib.redirect_stderr(devnull):
-        return callable_obj(*args, **kwargs)
+    """Run yfinance calls without changing process-global streams."""
+    return callable_obj(*args, **kwargs)
 
 def get_logger():
     global _logger
