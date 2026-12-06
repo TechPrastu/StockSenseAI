@@ -46,6 +46,7 @@ STOCK_BASE_METADATA = {
     'ONGC': {'name': 'ONGC', 'sector': 'Energy'},
     'CDSL': {'name': 'CDSL', 'sector': 'Financial Services'},
     'BSE': {'name': 'BSE Limited', 'sector': 'Financial Services'},
+    'NSE': {'name': 'National Stock Exchange of India Limited', 'sector': 'Financial Services'},
     'WIPRO': {'name': 'Wipro', 'sector': 'IT'},
     'ICICIBANK': {'name': 'ICICI Bank', 'sector': 'Banking'},
     'SBIN': {'name': 'State Bank of India', 'sector': 'Banking'}
@@ -187,9 +188,10 @@ def _build_dynamic_fallback_data(symbols):
             symbol_upper = _normalize_symbol(symbol)
             entry = _search_store.get(symbol_upper, {})
             entry_fallback = entry.get('fallback', {}) if isinstance(entry.get('fallback', {}), dict) else {}
+            base_meta = STOCK_BASE_METADATA.get(symbol_upper, {})
             fallback[symbol_upper] = {
-                'name': entry_fallback.get('name', STOCK_BASE_METADATA.get(symbol_upper, {}).get('name', symbol_upper)),
-                'sector': entry_fallback.get('sector', STOCK_BASE_METADATA.get(symbol_upper, {}).get('sector', 'N/A')),
+                'name': base_meta.get('name') if symbol_upper == 'NSE' else entry_fallback.get('name', base_meta.get('name', symbol_upper)),
+                'sector': base_meta.get('sector') if symbol_upper == 'NSE' else entry_fallback.get('sector', base_meta.get('sector', 'N/A')),
                 'price': entry_fallback.get('price', 'N/A'),
                 'change': entry_fallback.get('change', '0.00'),
                 'updated_at': entry_fallback.get('updated_at', '--')
@@ -227,6 +229,195 @@ def format_percent(value, scale=True):
 
 def safe_value(value, default='N/A'):
     return default if value is None else value
+
+
+def _safe_float(value):
+    try:
+        if value is None or str(value).strip() in {'', 'N/A', 'nan', 'None'}:
+            return None
+        return float(str(value).replace(',', '').replace('₹', '').strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _calculate_rsi(closes, period=14):
+    if len(closes) <= period:
+        return None
+    gains = []
+    losses = []
+    for index in range(1, len(closes)):
+        change = closes[index] - closes[index - 1]
+        gains.append(max(change, 0))
+        losses.append(max(-change, 0))
+    if len(gains) < period:
+        return None
+    average_gain = sum(gains[-period:]) / period
+    average_loss = sum(losses[-period:]) / period
+    if average_loss == 0:
+        return 100.0
+    relative_strength = average_gain / average_loss
+    return 100 - (100 / (1 + relative_strength))
+
+
+def build_techno_fundamental_analysis(stock, insight, timeframe='swing'):
+    hist_rows = stock.get('hist_json') or []
+    closes = [
+        _safe_float(row.get('Close'))
+        for row in hist_rows
+        if isinstance(row, dict) and _safe_float(row.get('Close')) is not None
+    ]
+    volumes = [
+        _safe_float(row.get('Volume'))
+        for row in hist_rows
+        if isinstance(row, dict) and _safe_float(row.get('Volume')) is not None
+    ]
+    cmp = _safe_float(stock.get('current_price'))
+    if cmp is None and closes:
+        cmp = closes[-1]
+
+    def dma(window):
+        if len(closes) < window:
+            return None
+        return sum(closes[-window:]) / window
+
+    dma20 = dma(20)
+    dma50 = dma(50)
+    dma200 = dma(200)
+    rsi = _calculate_rsi(closes)
+
+    recent_rows = hist_rows[-20:] if len(hist_rows) >= 20 else hist_rows
+    recent_lows = [
+        _safe_float(row.get('Low')) or _safe_float(row.get('Close'))
+        for row in recent_rows
+        if isinstance(row, dict)
+    ]
+    recent_highs = [
+        _safe_float(row.get('High')) or _safe_float(row.get('Close'))
+        for row in recent_rows
+        if isinstance(row, dict)
+    ]
+    recent_lows = [value for value in recent_lows if value is not None]
+    recent_highs = [value for value in recent_highs if value is not None]
+    support = min(recent_lows) if recent_lows else None
+    resistance = max(recent_highs) if recent_highs else None
+
+    volume_trend = 'Volume data unavailable'
+    if len(volumes) >= 20:
+        recent_volume = sum(volumes[-5:]) / 5
+        baseline_volume = sum(volumes[-20:]) / 20
+        if baseline_volume > 0:
+            ratio = recent_volume / baseline_volume
+            volume_trend = (
+                'Above 20-day average' if ratio >= 1.10
+                else 'Below 20-day average' if ratio <= 0.90
+                else 'Near 20-day average'
+            )
+
+    def distance(value):
+        if cmp is None or value is None or value == 0:
+            return None
+        return ((cmp - value) / value) * 100
+
+    essential = stock.get('company_essentials', {})
+    pe_ratio = _safe_float(essential.get('pe_ratio'))
+    market_cap = essential.get('market_cap', 'N/A')
+    roe = essential.get('roe', 'N/A')
+    roce = essential.get('roce', 'N/A')
+    promoter = essential.get('promoter_holding', 'N/A')
+    debt = essential.get('debt', 'N/A')
+
+    if cmp is not None and resistance is not None and resistance > cmp:
+        target1 = resistance
+    elif cmp is not None:
+        target1 = cmp * 1.08
+
+    target2 = (cmp * 1.15) if cmp is not None else None
+    stop_candidates = [value for value in (support, dma20) if value is not None]
+    stop_loss = min(stop_candidates) if stop_candidates and cmp is not None else support
+    if stop_loss is not None and cmp is not None and stop_loss >= cmp:
+        stop_loss = cmp * 0.97
+
+    downside_pct = ((cmp - stop_loss) / cmp * 100) if cmp and stop_loss and cmp > stop_loss else None
+    upside_pct = ((target1 - cmp) / cmp * 100) if cmp and target1 and target1 > cmp else None
+    risk_reward = (upside_pct / downside_pct) if upside_pct and downside_pct and downside_pct > 0 else None
+
+    if rsi is not None:
+        if rsi > 70:
+            rsi_note = 'Overbought — chasing risk'
+        elif rsi < 40:
+            rsi_note = 'Oversold / potential bounce zone'
+        else:
+            rsi_note = 'Neutral / healthy momentum'
+    else:
+        rsi_note = 'Unavailable'
+
+    ma_status = 'Moving-average alignment unavailable'
+    if cmp is not None:
+        above_count = sum(value is not None and cmp >= value for value in (dma20, dma50, dma200))
+        if dma20 is not None and dma50 is not None and dma200 is not None:
+            if cmp > dma20 > dma50 > dma200:
+                ma_status = 'Bullish alignment: CMP above 20/50/200-DMA'
+            elif cmp < dma20 and cmp < dma50 and cmp < dma200:
+                ma_status = 'Bearish alignment: CMP below 20/50/200-DMA'
+            else:
+                ma_status = f'Mixed alignment: CMP above {above_count} of 20/50/200-DMA'
+        elif above_count:
+            ma_status = f'Mixed alignment: CMP above {above_count} available moving averages'
+
+    direction = insight.get('direction') if insight else None
+    chart_pattern = insight.get('chart_pattern') if insight else None
+    if cmp is not None and dma20 is not None:
+        if abs(distance(dma20) or 0) <= 3:
+            timing = 'Healthy mean-reversion / 20-DMA watch zone'
+        elif cmp > dma20:
+            timing = 'Trading above 20-DMA'
+        else:
+            timing = 'Trading below 20-DMA'
+    else:
+        timing = 'Chart timing unavailable'
+
+    if ma_status.startswith('Bullish') and rsi is not None and rsi <= 70:
+        decision = 'GO'
+    elif ma_status.startswith('Bearish') or (rsi is not None and rsi > 75):
+        decision = 'AVOID'
+    else:
+        decision = 'WAIT FOR DIP'
+
+    return {
+        'timeframe': timeframe,
+        'cmp': cmp,
+        'market_cap': market_cap,
+        'sales_growth': essential.get('sales_growth', 'N/A'),
+        'profit_growth': essential.get('profit_growth', 'N/A'),
+        'pe_ratio': pe_ratio,
+        'pb_ratio': _safe_float(essential.get('pb_ratio')),
+        'roe': roe,
+        'roce': roce,
+        'promoter_holding': promoter,
+        'debt': debt,
+        'dma20': dma20,
+        'dma20_distance': distance(dma20),
+        'dma50': dma50,
+        'dma50_distance': distance(dma50),
+        'dma200': dma200,
+        'dma200_distance': distance(dma200),
+        'rsi': rsi,
+        'rsi_note': rsi_note,
+        'support': support,
+        'resistance': resistance,
+        'volume_trend': volume_trend,
+        'chart_pattern': chart_pattern or 'No clear pattern detected',
+        'ma_status': ma_status,
+        'timing': timing,
+        'target1': target1,
+        'target2': target2,
+        'stop_loss': stop_loss,
+        'downside_pct': downside_pct,
+        'upside_pct': upside_pct,
+        'risk_reward': risk_reward,
+        'direction': direction or 'Neutral',
+        'decision': decision
+    }
 
 
 def _normalize_symbol(symbol):
@@ -759,8 +950,8 @@ def get_trending_stocks():
             current_price = live_stock.get('current_price')
             change_pct = live_stock.get('price_change_percent')
             stock_info = {
-                'name': live_stock['stock_profile'].get('company_name', symbol_upper),
-                'sector': live_stock['stock_profile'].get('sector', 'N/A'),
+                'name': STOCK_BASE_METADATA['NSE']['name'] if symbol_upper == 'NSE' else live_stock['stock_profile'].get('company_name', symbol_upper),
+                'sector': STOCK_BASE_METADATA['NSE']['sector'] if symbol_upper == 'NSE' else live_stock['stock_profile'].get('sector', 'N/A'),
                 'price': f"{current_price:.2f}" if isinstance(current_price, (int, float)) else 'N/A',
                 'change': f"{change_pct * 100:.2f}" if isinstance(change_pct, (int, float)) else '0.00',
                 'updated_at': live_stock.get('value_updated_at', '--')
@@ -780,14 +971,6 @@ def get_trending_stocks():
 
     return trending
 
-
-def _safe_float(value):
-    try:
-        if isinstance(value, str):
-            return float(value.replace(',', ''))
-        return float(value)
-    except Exception:
-        return None
 
 
 def _format_ist_time_from_epoch(epoch_seconds):
@@ -1103,13 +1286,21 @@ def dashboard():
         symbol = request.form.get("symbol", "RELIANCE").strip().split(",")[0].strip()
         theme = request.form.get("theme", "dark")
         selected_exchange = normalize_exchange(request.form.get("exchange"))
+        timeframe = request.form.get("timeframe", "swing")
     else:
         symbol = request.args.get("symbol", "RELIANCE").strip().split(",")[0].strip()
         theme = request.args.get("theme", "dark")
         selected_exchange = normalize_exchange(request.args.get("exchange"))
+        timeframe = request.args.get("timeframe", "swing")
 
     if not symbol:
         symbol = "RELIANCE"
+    timeframe_labels = {
+        'swing': 'Swing trade (2–8 weeks)',
+        'medium': 'Medium-term (6–18 months)',
+        'long': 'Long-term (3+ years)'
+    }
+    timeframe = timeframe if timeframe in timeframe_labels else 'swing'
 
     # Add to recent searches
     add_recent_search(symbol)
@@ -1142,11 +1333,20 @@ def dashboard():
             'trailing_stop_pct': None
         }
 
+    techno_fundamental = build_techno_fundamental_analysis(
+        stock_data_list[0],
+        insights_dict[symbol_upper],
+        timeframe_labels[timeframe]
+    )
+
     return render_template(
         "dashboard.html",
         symbol=symbol_upper,
         theme=theme,
         selected_exchange=selected_exchange,
+        timeframe=timeframe,
+        timeframe_labels=timeframe_labels,
+        techno_fundamental=techno_fundamental,
         stock_data_list=stock_data_list,
         predictions=predictions,
         insights=insights_dict,
