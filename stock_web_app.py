@@ -1,5 +1,6 @@
 from flask import Flask, render_template, request, jsonify, send_from_directory
 from datetime import datetime, time, timezone, timedelta
+import copy
 import threading
 import time as time_module
 import json
@@ -21,7 +22,10 @@ _index_cache = {
 _index_updater_thread = None
 _stock_cache_lock = threading.Lock()
 _stock_cache = {}
-_stock_updater_threads = {}
+_stock_cache_fetched_at = {}
+_stock_cache_refresh_locks = {}
+STOCK_CACHE_TTL_SECONDS = 60
+STOCK_FAILURE_CACHE_TTL_SECONDS = 300
 _search_store_lock = threading.Lock()
 _search_store = None
 _exchange_symbol_cache_lock = threading.Lock()
@@ -155,7 +159,7 @@ def _update_fallback_snapshot(symbol, stock_info):
             'sector': stock_info.get('sector', STOCK_BASE_METADATA.get(symbol_upper, {}).get('sector', 'N/A')),
             'price': stock_info.get('price', 'N/A'),
             'change': stock_info.get('change', '0.00'),
-            'updated_at': _current_ist_time_str()
+            'updated_at': stock_info.get('updated_at', '--')
         }
         entry['last_updated_at'] = _current_ist_time_str()
         entry['count'] = int(entry.get('count', 0))
@@ -194,7 +198,17 @@ def _build_dynamic_fallback_data(symbols):
                 'sector': base_meta.get('sector') if symbol_upper == 'NSE' else entry_fallback.get('sector', base_meta.get('sector', 'N/A')),
                 'price': entry_fallback.get('price', 'N/A'),
                 'change': entry_fallback.get('change', '0.00'),
-                'updated_at': entry_fallback.get('updated_at', '--')
+                'updated_at': entry_fallback.get('updated_at', '--'),
+                'data_status': (
+                    'stale'
+                    if _safe_float(entry_fallback.get('price')) is not None
+                    else 'unavailable'
+                ),
+                'data_status_message': (
+                    'Showing the last saved market snapshot.'
+                    if _safe_float(entry_fallback.get('price')) is not None
+                    else 'No market price is currently available.'
+                )
             }
     return fallback
 
@@ -326,6 +340,7 @@ def build_techno_fundamental_analysis(stock, insight, timeframe='swing'):
     promoter = essential.get('promoter_holding', 'N/A')
     debt = essential.get('debt', 'N/A')
 
+    target1 = None
     if cmp is not None and resistance is not None and resistance > cmp:
         target1 = resistance
     elif cmp is not None:
@@ -376,7 +391,9 @@ def build_techno_fundamental_analysis(stock, insight, timeframe='swing'):
     else:
         timing = 'Chart timing unavailable'
 
-    if ma_status.startswith('Bullish') and rsi is not None and rsi <= 70:
+    if cmp is None:
+        decision = 'DATA UNAVAILABLE'
+    elif ma_status.startswith('Bullish') and rsi is not None and rsi <= 70:
         decision = 'GO'
     elif ma_status.startswith('Bearish') or (rsi is not None and rsi > 75):
         decision = 'AVOID'
@@ -489,25 +506,39 @@ def _stock_cache_key(symbol, period, preferred_exchange='NSE'):
 
 
 def _build_stock_payload(stock):
-    profile = stock['stock_profile']
+    stock = copy.deepcopy(stock)
+    profile = stock.setdefault('stock_profile', {})
     profile['company_name'] = _canonical_company_name(
         stock['symbol'],
         profile.get('company_name')
     )
-    return {
+    payload = {
         'symbol': stock['symbol'],
-        'hist_json': stock['hist_json'],
-        'current_price': stock['current_price'],
-        'previous_close': stock['previous_close'],
-        'price_change': stock['price_change'],
-        'price_change_percent': stock['price_change_percent'],
-        'market_time': stock['market_time'],
-        'value_updated_at': stock.get('market_time') or '--',
-        'price_summary': stock['price_summary'],
-        'company_essentials': stock['company_essentials'],
-        'stock_profile': stock['stock_profile'],
-        'server_time': _current_ist_time_str()
+        'hist_json': stock.get('hist_json') or [],
+        'current_price': stock.get('current_price'),
+        'previous_close': stock.get('previous_close'),
+        'price_change': stock.get('price_change'),
+        'price_change_percent': stock.get('price_change_percent'),
+        'market_time': stock.get('market_time') or '',
+        'value_updated_at': stock.get('value_updated_at') or stock.get('market_time') or '--',
+        'price_summary': stock.get('price_summary') or {},
+        'company_essentials': stock.get('company_essentials') or {},
+        'stock_profile': profile,
+        'data_status': stock.get('data_status', 'partial'),
+        'data_status_message': stock.get('data_status_message', ''),
+        'data_sources': stock.get('data_sources') or [],
+        'quote_status': stock.get('quote_status', 'unavailable'),
+        'quote_source': stock.get('quote_source'),
+        'data_updated_at': stock.get('data_updated_at'),
+        'data_checked_at': stock.get('data_checked_at'),
+        'stale_fields': stock.get('stale_fields') or [],
+        'server_time': _current_ist_time_str(),
     }
+    if stock.get('exchange_source'):
+        payload['exchange_source'] = stock['exchange_source']
+    if stock.get('error'):
+        payload['error'] = stock['error']
+    return payload
 
 
 def _build_empty_stock_payload(symbol):
@@ -556,9 +587,98 @@ def _build_empty_stock_payload(symbol):
             'exchange': 'NSE',
             'market_state': ''
         },
+        'data_status': 'unavailable',
+        'data_status_message': 'No price, historical, or company data is currently available from the configured providers.',
+        'data_sources': [],
+        'quote_status': 'unavailable',
+        'data_updated_at': None,
+        'data_checked_at': _current_ist_time_str(),
+        'stale_fields': [],
         'server_time': _current_ist_time_str(),
-        'error': 'Live quote temporarily unavailable'
+        'error': None
     }
+
+
+def _is_missing_stock_value(value):
+    return value is None or (
+        isinstance(value, str) and value.strip().casefold() in {'', 'n/a', '--'}
+    )
+
+
+def _has_market_data(payload):
+    if not payload:
+        return False
+    if _safe_float(payload.get('current_price')) is not None:
+        return True
+    return any(
+        _safe_float(row.get('Close')) is not None
+        for row in payload.get('hist_json', [])
+        if isinstance(row, dict)
+    )
+
+
+def _has_cached_stock_data(payload):
+    if _has_market_data(payload):
+        return True
+    profile = payload.get('stock_profile', {})
+    if any(
+        not _is_missing_stock_value(profile.get(field))
+        for field in ('industry', 'summary', 'website')
+    ):
+        return True
+    essentials = payload.get('company_essentials', {})
+    return any(
+        not _is_missing_stock_value(value)
+        for value in essentials.values()
+    )
+
+
+def _merge_missing_stock_values(payload, previous_payload):
+    merged = copy.deepcopy(payload)
+    stale_fields = []
+
+    for field in (
+        'current_price', 'previous_close', 'price_change',
+        'price_change_percent', 'market_time', 'value_updated_at'
+    ):
+        if _is_missing_stock_value(merged.get(field)) and not _is_missing_stock_value(previous_payload.get(field)):
+            merged[field] = copy.deepcopy(previous_payload[field])
+            stale_fields.append(field)
+
+    if not merged.get('hist_json') and previous_payload.get('hist_json'):
+        merged['hist_json'] = copy.deepcopy(previous_payload['hist_json'])
+        stale_fields.append('hist_json')
+
+    for group in ('price_summary', 'company_essentials', 'stock_profile'):
+        values = merged.setdefault(group, {})
+        previous_values = previous_payload.get(group, {})
+        for field, value in previous_values.items():
+            current_value = values.get(field)
+            is_symbol_placeholder = (
+                group == 'stock_profile'
+                and field == 'company_name'
+                and current_value == merged.get('symbol')
+            )
+            if (
+                (_is_missing_stock_value(current_value) or is_symbol_placeholder)
+                and not _is_missing_stock_value(value)
+            ):
+                values[field] = copy.deepcopy(value)
+                stale_fields.append(f'{group}.{field}')
+
+    merged['stale_fields'] = sorted(set(merged.get('stale_fields', []) + stale_fields))
+    if stale_fields and merged.get('data_status') == 'available':
+        merged['data_status'] = 'partial'
+        merged['data_status_message'] = (
+            'Some provider fields were unavailable; cached values are shown for missing fields.'
+        )
+    return merged
+
+
+def _stock_cache_ttl(payload):
+    if payload.get('data_status') == 'available':
+        return STOCK_CACHE_TTL_SECONDS
+    return STOCK_FAILURE_CACHE_TTL_SECONDS
 
 
 def _refresh_stock_cache_once(symbol, period, preferred_exchange='NSE'):
@@ -569,73 +689,45 @@ def _refresh_stock_cache_once(symbol, period, preferred_exchange='NSE'):
     if not normalized_symbol:
         raise ValueError('Invalid symbol')
 
+    key = (normalized_symbol, normalized_period, normalized_exchange)
+    with _stock_cache_lock:
+        previous_payload = copy.deepcopy(_stock_cache.get(key, {}))
+
     stock = get_stock_data(normalized_symbol, period=normalized_period, preferred_exchange=normalized_exchange)
     payload = _build_stock_payload(stock)
+    checked_at = _current_ist_time_str()
+    payload['data_checked_at'] = checked_at
 
-    with _stock_cache_lock:
-        previous_payload = _stock_cache.get((normalized_symbol, normalized_period, normalized_exchange), {})
-
-    prev_value_signature = (
-        previous_payload.get('current_price'),
-        previous_payload.get('previous_close'),
-        previous_payload.get('price_change'),
-        previous_payload.get('price_change_percent')
-    )
-    curr_value_signature = (
-        payload.get('current_price'),
-        payload.get('previous_close'),
-        payload.get('price_change'),
-        payload.get('price_change_percent')
-    )
-
-    exchange_time = payload.get('market_time')
-    previous_value_time = previous_payload.get('value_updated_at')
-
-    if curr_value_signature != prev_value_signature:
-        payload['value_updated_at'] = exchange_time or _current_ist_time_str()
-    else:
-        payload['value_updated_at'] = previous_value_time or exchange_time or '--'
-
-    with _stock_cache_lock:
-        _stock_cache[(normalized_symbol, normalized_period, normalized_exchange)] = payload
-
-    return payload
-
-
-def _stock_updater_loop(symbol, period, preferred_exchange='NSE'):
-    normalized_symbol = _normalize_symbol(symbol)
-    normalized_period = _normalize_period(period)
-    normalized_exchange = normalize_exchange(preferred_exchange)
-
-    while True:
-        try:
-            _refresh_stock_cache_once(normalized_symbol, normalized_period, normalized_exchange)
-            sleep_seconds = 1 if is_indian_market_open() else 30
-        except Exception:
-            sleep_seconds = 5
-        time_module.sleep(sleep_seconds)
-
-
-def ensure_stock_updater_started(symbol, period='1y', preferred_exchange='NSE'):
-    key = _stock_cache_key(symbol, period, preferred_exchange)
-    normalized_symbol, normalized_period, normalized_exchange = key
-
-    if not normalized_symbol:
-        return
-
-    with _stock_cache_lock:
-        worker = _stock_updater_threads.get(key)
-        if worker and worker.is_alive():
-            return
-
-        worker = threading.Thread(
-            target=_stock_updater_loop,
-            args=(normalized_symbol, normalized_period, normalized_exchange),
-            name=f'stock-cache-updater-{normalized_symbol}-{normalized_period}-{normalized_exchange}',
-            daemon=True
+    if (
+        previous_payload
+        and _has_market_data(previous_payload)
+        and not _has_market_data(payload)
+    ):
+        payload = copy.deepcopy(previous_payload)
+        payload['data_status'] = 'stale'
+        payload['data_status_message'] = (
+            'The latest provider refresh returned no usable price data; showing the last cached values.'
         )
-        _stock_updater_threads[key] = worker
-        worker.start()
+        payload['stale_fields'] = ['cached_snapshot']
+        payload['data_checked_at'] = checked_at
+        payload['server_time'] = checked_at
+    elif previous_payload and not _has_cached_stock_data(payload) and _has_cached_stock_data(previous_payload):
+        payload = copy.deepcopy(previous_payload)
+        payload['data_status'] = 'stale'
+        payload['data_status_message'] = (
+            'The latest provider refresh returned no usable data; showing the last cached values.'
+        )
+        payload['stale_fields'] = ['cached_snapshot']
+        payload['data_checked_at'] = checked_at
+        payload['server_time'] = checked_at
+    elif previous_payload:
+        payload = _merge_missing_stock_values(payload, previous_payload)
+
+    with _stock_cache_lock:
+        _stock_cache[key] = copy.deepcopy(payload)
+        _stock_cache_fetched_at[key] = time_module.monotonic()
+
+    return copy.deepcopy(payload)
 
 
 def get_stock_payload_snapshot(symbol, period='1y', preferred_exchange='NSE'):
@@ -645,23 +737,56 @@ def get_stock_payload_snapshot(symbol, period='1y', preferred_exchange='NSE'):
     if not normalized_symbol:
         raise ValueError('Invalid symbol')
 
-    ensure_stock_updater_started(normalized_symbol, normalized_period, normalized_exchange)
-
     with _stock_cache_lock:
-        payload = _stock_cache.get(key)
+        refresh_lock = _stock_cache_refresh_locks.setdefault(key, threading.Lock())
 
-    if payload:
-        return payload
-
-    # First request fallback before thread completes initial cycle.
-    try:
-        return _refresh_stock_cache_once(normalized_symbol, normalized_period, normalized_exchange)
-    except Exception:
+    with refresh_lock:
         with _stock_cache_lock:
             payload = _stock_cache.get(key)
-        if payload:
-            return payload
-        return _build_empty_stock_payload(normalized_symbol)
+            fetched_at = _stock_cache_fetched_at.get(key)
+            if (
+                payload
+                and fetched_at is not None
+                and time_module.monotonic() - fetched_at < _stock_cache_ttl(payload)
+            ):
+                return copy.deepcopy(payload)
+
+        try:
+            return _refresh_stock_cache_once(
+                normalized_symbol,
+                normalized_period,
+                normalized_exchange
+            )
+        except Exception as exc:
+            app.logger.warning(
+                'Market data refresh failed for %s (%s): %s',
+                normalized_symbol,
+                type(exc).__name__,
+                str(exc).replace('\n', ' ')[:200]
+            )
+            checked_at = _current_ist_time_str()
+            with _stock_cache_lock:
+                previous_payload = copy.deepcopy(_stock_cache.get(key, {}))
+
+            if _has_cached_stock_data(previous_payload):
+                payload = previous_payload
+                payload['data_status'] = 'stale'
+                payload['data_status_message'] = (
+                    'The latest provider refresh failed; showing the last cached values.'
+                )
+                payload['stale_fields'] = ['cached_snapshot']
+            else:
+                payload = _build_empty_stock_payload(normalized_symbol)
+                payload['data_status_message'] = (
+                    'Market data providers could not return usable data for this request.'
+                )
+            payload['data_checked_at'] = checked_at
+            payload['server_time'] = checked_at
+
+            with _stock_cache_lock:
+                _stock_cache[key] = copy.deepcopy(payload)
+                _stock_cache_fetched_at[key] = time_module.monotonic()
+            return copy.deepcopy(payload)
 
 
 def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='NSE'):
@@ -669,14 +794,59 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
     from yahooquery import Ticker
     import pandas as pd
 
+    symbol = _normalize_symbol(symbol)
     preferred_exchange = normalize_exchange(preferred_exchange)
     exchange_candidates = get_exchange_candidates(preferred_exchange)
+    yahoo_provider_failed = False
+
+    def _should_pause_yahoo_requests(exc):
+        response = getattr(exc, 'response', None)
+        status_code = getattr(exc, 'status_code', None) or getattr(response, 'status_code', None)
+        message = f'{type(exc).__name__} {exc}'.casefold()
+        return (
+            status_code in {401, 403, 429}
+            or any(
+                marker in message
+                for marker in (
+                    'unauthorized', 'invalid crumb', 'too many requests',
+                    'rate limit', 'ratelimit', 'timeout', 'timed out'
+                )
+            )
+        )
+
+    def _record_yahoo_failure(provider, ticker_symbol, exc):
+        nonlocal yahoo_provider_failed
+        yahoo_provider_failed = yahoo_provider_failed or _should_pause_yahoo_requests(exc)
+        app.logger.warning(
+            '%s lookup failed for %s (%s): %s',
+            provider,
+            ticker_symbol,
+            type(exc).__name__,
+            str(exc).replace('\n', ' ')[:200]
+        )
+
+    nse_data = {}
+    try:
+        quote_data = get_nse().get_quote(symbol.lower())
+        if isinstance(quote_data, dict):
+            nse_data = quote_data
+            if not any(nse_data.values()):
+                app.logger.warning('NSE quote returned no fields for %s', symbol)
+        else:
+            app.logger.warning(
+                'NSE quote returned %s for %s instead of an object',
+                type(quote_data).__name__,
+                symbol
+            )
+    except Exception as exc:
+        app.logger.warning(
+            'NSE quote lookup failed for %s (%s): %s',
+            symbol,
+            type(exc).__name__,
+            str(exc).replace('\n', ' ')[:200]
+        )
 
     def _build_exchange_payload(exchange_name):
-        import yfinance as yf
-        from yahooquery import Ticker
-        import pandas as pd
-
         period_map = {
             '1w': '5d',
             '1m': '1mo',
@@ -690,11 +860,16 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
         suffix = get_exchange_suffix(exchange_name)
         yf_symbol = symbol.upper() + suffix
         ticker = yf.Ticker(yf_symbol)
-        yq_ticker = Ticker(yf_symbol)
 
         try:
             if period == '1d':
-                hist = _run_yf_call(ticker.history, period='1d', interval='5m').reset_index()
+                hist = _run_yf_call(
+                    ticker.history,
+                    period='1d',
+                    interval='5m',
+                    timeout=10,
+                    raise_errors=True
+                ).reset_index()
                 if 'Datetime' in hist.columns:
                     date_series = pd.to_datetime(hist['Datetime'])
                 else:
@@ -705,11 +880,19 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
                 date_series = date_series.dt.tz_convert('Asia/Kolkata')
                 hist['Date'] = date_series.dt.strftime('%Y-%m-%d %H:%M:%S')
             else:
-                hist = _run_yf_call(ticker.history, period=yf_period).reset_index()
+                hist = _run_yf_call(
+                    ticker.history,
+                    period=yf_period,
+                    timeout=10,
+                    raise_errors=True
+                ).reset_index()
                 hist['Date'] = pd.to_datetime(hist['Date']).dt.strftime('%Y-%m-%d')
-        except Exception:
+        except Exception as exc:
+            _record_yahoo_failure('yfinance history', yf_symbol, exc)
             hist = pd.DataFrame(columns=['Date', 'Close', 'Volume'])
 
+        if hist.empty:
+            app.logger.warning('yfinance history returned no rows for %s', yf_symbol)
         if 'Close' not in hist.columns:
             hist['Close'] = None
         if 'Volume' not in hist.columns:
@@ -718,56 +901,59 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
         hist_data = hist[['Date', 'Close', 'Volume']].to_dict(orient='records')
 
         try:
-            info = _run_yf_call(lambda: ticker.info) or {}
+            if yahoo_provider_failed:
+                info = {}
+            else:
+                raw_info = _run_yf_call(lambda: ticker.info)
+                info = raw_info if isinstance(raw_info, dict) else {}
         except Exception as exc:
             info = {}
-            app.logger.warning(
-                'yfinance info lookup failed for %s (%s): %s',
-                yf_symbol,
-                type(exc).__name__,
-                str(exc).replace('\n', ' ')[:200]
-            )
+            _record_yahoo_failure('yfinance info', yf_symbol, exc)
         else:
             if not info:
                 app.logger.warning('yfinance info returned no fields for %s', yf_symbol)
-
-        yq_profile = {}
-        yq_detail = {}
-        yq_financial = {}
-        yq_price = {}
-        yq_quote = {}
 
         def _safe_yq_section(section):
             if isinstance(section, dict):
                 return section
             return {}
 
+        yq_modules = {}
         yq_errors = []
-
-        def _load_yq_section(section_name):
+        raw_modules = {}
+        if yahoo_provider_failed:
+            yq_errors.append('skipped after an authorization, rate-limit, or timeout error')
+        else:
             try:
-                raw_section = _safe_yq_section(getattr(yq_ticker, section_name))
+                yq_ticker = Ticker(yf_symbol)
+                raw_modules = _safe_yq_section(yq_ticker.get_modules([
+                    'summaryProfile',
+                    'summaryDetail',
+                    'financialData',
+                    'price',
+                    'quoteType'
+                ]))
+                yq_modules = _safe_yq_section(raw_modules.get(yf_symbol, {}))
+                if raw_modules.get('error'):
+                    yq_errors.append(str(raw_modules['error'])[:160])
             except Exception as exc:
                 yq_errors.append(
-                    f'{section_name}={type(exc).__name__}: '
-                    f'{str(exc).replace(chr(10), " ")[:160]}'
+                    f'{type(exc).__name__}: {str(exc).replace(chr(10), " ")[:160]}'
                 )
-                return {}
-            return _safe_yq_section(raw_section.get(yf_symbol, {}))
+                _record_yahoo_failure('yahooquery metadata', yf_symbol, exc)
 
-        yq_profile = _load_yq_section('summary_profile')
-        yq_detail = _load_yq_section('summary_detail')
-        yq_financial = _load_yq_section('financial_data')
-        yq_price = _load_yq_section('price')
-        yq_quote = _load_yq_section('quote_type')
-
+        yq_profile = _safe_yq_section(yq_modules.get('summaryProfile'))
+        yq_detail = _safe_yq_section(yq_modules.get('summaryDetail'))
+        yq_financial = _safe_yq_section(yq_modules.get('financialData'))
+        yq_price = _safe_yq_section(yq_modules.get('price'))
+        yq_quote = _safe_yq_section(yq_modules.get('quoteType'))
         yq_empty_sections = [
             name for name, section in (
-                ('summary_profile', yq_profile),
-                ('summary_detail', yq_detail),
-                ('financial_data', yq_financial),
+                ('summaryProfile', yq_profile),
+                ('summaryDetail', yq_detail),
+                ('financialData', yq_financial),
                 ('price', yq_price),
-                ('quote_type', yq_quote)
+                ('quoteType', yq_quote)
             )
             if not section
         ]
@@ -777,6 +963,12 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
                 yf_symbol,
                 ','.join(yq_empty_sections) or 'none',
                 '; '.join(yq_errors) or 'none'
+            )
+        if raw_modules.get('error'):
+            _record_yahoo_failure(
+                'yahooquery metadata',
+                yf_symbol,
+                RuntimeError(str(raw_modules['error']))
             )
 
         yfinance_fields = {
@@ -797,36 +989,53 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
             'week_low': info.get('fiftyTwoWeekLow')
         }
 
-        current_price = yq_price.get('regularMarketPrice') or info.get('currentPrice')
-        previous_close = yq_price.get('regularMarketPreviousClose') or info.get('previousClose')
+        current_price = _safe_float(yq_price.get('regularMarketPrice'))
+        current_price_source = 'Yahooquery quote' if current_price is not None else None
+        if current_price is None:
+            current_price = _safe_float(info.get('currentPrice'))
+            if current_price is not None:
+                current_price_source = 'Yahoo Finance quote'
+
+        previous_close = _safe_float(yq_price.get('regularMarketPreviousClose'))
+        if previous_close is None:
+            previous_close = _safe_float(info.get('previousClose'))
+
         history_closes = [
             close for close in (_safe_float(row.get('Close')) for row in hist_data)
             if close is not None
         ]
+        nse_current_price = _safe_float(nse_data.get('lastPrice') or nse_data.get('ltp'))
+        nse_previous_close = _safe_float(nse_data.get('previousClose') or nse_data.get('prevClose'))
+        if current_price is None and nse_current_price is not None:
+            current_price = nse_current_price
+            current_price_source = 'NSE quote'
+        if previous_close is None and nse_previous_close is not None:
+            previous_close = nse_previous_close
+
+        quote_status = 'provider' if current_price_source else 'unavailable'
         if current_price is None and history_closes:
             current_price = history_closes[-1]
+            current_price_source = 'Yahoo Finance historical close'
+            quote_status = 'historical'
         if previous_close is None and period != '1d' and len(history_closes) > 1:
             previous_close = history_closes[-2]
 
         change = None
         change_percent = None
         if current_price is not None and previous_close is not None:
-            try:
-                change = current_price - previous_close
-                if previous_close != 0:
-                    change_percent = change / previous_close
-            except Exception:
-                change = None
-                change_percent = None
+            change = current_price - previous_close
+            if previous_close != 0:
+                change_percent = change / previous_close
 
-        promoter_holding_value = None
-        try:
-            if hasattr(get_nse(), 'get_quote'):
-                quote_data = get_nse().get_quote(symbol.lower())
-                if isinstance(quote_data, dict):
-                    promoter_holding_value = quote_data.get('promoterHolding')
-        except Exception:
-            promoter_holding_value = None
+        nse_info = {
+            'Last Traded Price': nse_data.get('lastPrice'),
+            'Day High': nse_data.get('dayHigh'),
+            'Day Low': nse_data.get('dayLow'),
+            '52 Week High': nse_data.get('high52'),
+            '52 Week Low': nse_data.get('low52'),
+            'Volume': nse_data.get('quantityTraded')
+        } if nse_data else {}
+        promoter_holding_value = nse_data.get('promoterHolding')
 
         company_essentials = {
             'market_cap': format_inr_crore(yq_price.get('marketCap') or info.get('marketCap')),
@@ -860,42 +1069,12 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
             'market_state': yq_price.get('marketState') or ''
         }
 
-        nse_market_time = ''
-        nse_info = {}
-        try:
-            nse_data = get_nse().get_quote(symbol.lower())
-            if not isinstance(nse_data, dict):
-                nse_data = {}
-            nse_info = {
-                'Last Traded Price': nse_data.get('lastPrice'),
-                'Day High': nse_data.get('dayHigh'),
-                'Day Low': nse_data.get('dayLow'),
-                '52 Week High': nse_data.get('high52'),
-                '52 Week Low': nse_data.get('low52'),
-                'Volume': nse_data.get('quantityTraded')
-            }
-            nse_market_time = (
-                nse_data.get('lastUpdateTime')
-                or nse_data.get('lastUpdate')
-                or nse_data.get('tradeTime')
-                or ''
-            )
-            nse_current_price = _safe_float(nse_data.get('lastPrice') or nse_data.get('ltp'))
-            nse_previous_close = _safe_float(nse_data.get('previousClose') or nse_data.get('prevClose'))
-            if current_price is None and nse_current_price is not None:
-                current_price = nse_current_price
-            if previous_close is None and nse_previous_close is not None:
-                previous_close = nse_previous_close
-            if not any(nse_info.values()):
-                app.logger.warning('NSE quote returned no fields for %s', symbol.upper())
-        except Exception as exc:
-            nse_info = {}
-            app.logger.warning(
-                'NSE quote lookup failed for %s (%s): %s',
-                symbol.upper(),
-                type(exc).__name__,
-                str(exc).replace('\n', ' ')[:200]
-            )
+        nse_market_time = (
+            nse_data.get('lastUpdateTime')
+            or nse_data.get('lastUpdate')
+            or nse_data.get('tradeTime')
+            or ''
+        )
 
         market_time = yq_price.get('regularMarketTime') or info.get('regularMarketTime') or ''
         if isinstance(market_time, (int, float)) and market_time > 0:
@@ -908,6 +1087,59 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
 
         if not market_time:
             market_time = nse_market_time or ''
+
+        has_history = bool(history_closes)
+        yq_has_metadata = bool(
+            yq_profile or yq_financial or yq_quote
+            or any(
+                yq_detail.get(field)
+                for field in ('trailingPE', 'forwardPE', 'priceToBook', 'dividendYield')
+            )
+        )
+        yf_has_metadata = bool(any(
+                info.get(field)
+                for field in (
+                    'shortName', 'sector', 'industry', 'website',
+                    'trailingPE', 'priceToBook', 'bookValue', 'returnOnEquity'
+                )
+        ))
+        has_metadata = yq_has_metadata or yf_has_metadata
+        data_sources = []
+        if has_history:
+            data_sources.append('Yahoo Finance historical prices')
+        if current_price_source and current_price_source != 'Yahoo Finance historical close':
+            data_sources.append(current_price_source)
+        if yq_has_metadata:
+            data_sources.append('Yahooquery metadata')
+        if yf_has_metadata:
+            data_sources.append('Yahoo Finance metadata')
+
+        if current_price_source and current_price_source != 'Yahoo Finance historical close' and has_history and has_metadata:
+            data_status = 'available'
+            data_status_message = 'Provider quote, historical prices, and company metadata are available.'
+        elif current_price is not None or has_history or has_metadata:
+            data_status = 'partial'
+            missing_parts = []
+            if quote_status == 'historical':
+                missing_parts.append('No provider quote was returned; the latest historical close is shown.')
+            elif quote_status == 'unavailable':
+                missing_parts.append('Current quote is unavailable.')
+            if not has_history:
+                missing_parts.append('Historical prices are unavailable.')
+            if not has_metadata:
+                missing_parts.append('Company and fundamental metadata are unavailable.')
+            data_status_message = ' '.join(missing_parts) or 'Some market-data fields are unavailable.'
+        else:
+            data_status = 'unavailable'
+            data_status_message = (
+                'No price, historical, or company data was returned by Yahoo Finance or NSE.'
+            )
+
+        if nse_data and (nse_current_price is not None or nse_previous_close is not None):
+            if 'NSE quote' not in data_sources:
+                data_sources.append('NSE quote')
+        latest_history_time = hist_data[-1].get('Date') if hist_data else None
+        data_updated_at = market_time or latest_history_time
 
         return {
             'symbol': symbol.upper(),
@@ -922,57 +1154,48 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
             'price_change': change,
             'price_change_percent': change_percent,
             'market_time': market_time,
-            'exchange_source': exchange_name
+            'exchange_source': exchange_name,
+            'data_status': data_status,
+            'data_status_message': data_status_message,
+            'data_sources': data_sources,
+            'quote_status': quote_status,
+            'quote_source': current_price_source,
+            'data_updated_at': data_updated_at,
+            'value_updated_at': data_updated_at or '--',
+            'error': None
         }
 
     result_payload = None
     actual_exchange_source = None
-    
+
     for exchange_name in exchange_candidates:
         try:
             candidate_payload = _build_exchange_payload(exchange_name)
-        except Exception:
+        except Exception as exc:
+            app.logger.warning(
+                'Market data lookup failed for %s on %s (%s): %s',
+                symbol,
+                exchange_name,
+                type(exc).__name__,
+                str(exc).replace('\n', ' ')[:200]
+            )
             continue
 
-        if result_payload is None:
+        if (
+            result_payload is None
+            or (
+                not _has_cached_stock_data(result_payload)
+                and _has_cached_stock_data(candidate_payload)
+            )
+        ):
             result_payload = candidate_payload
             actual_exchange_source = exchange_name
-            # If we got valid price data from the preferred exchange, use it
-            if result_payload.get('current_price') is not None:
-                break
-            continue
-
-        # If first exchange had no price data but second does, use second
-        if result_payload.get('current_price') is None and candidate_payload.get('current_price') is not None:
-            result_payload['current_price'] = candidate_payload['current_price']
-            result_payload['previous_close'] = candidate_payload['previous_close']
-            result_payload['price_change'] = candidate_payload['price_change']
-            result_payload['price_change_percent'] = candidate_payload['price_change_percent']
-            result_payload['market_time'] = candidate_payload['market_time']
+        if candidate_payload.get('current_price') is not None:
+            result_payload = candidate_payload
             actual_exchange_source = exchange_name
-
-        if not result_payload.get('hist_json') and candidate_payload.get('hist_json'):
-            result_payload['hist_json'] = candidate_payload['hist_json']
-
-        if not result_payload.get('market_time') and candidate_payload.get('market_time'):
-            result_payload['market_time'] = candidate_payload['market_time']
-
-        if not result_payload.get('price_summary', {}).get('today_high') and candidate_payload.get('price_summary', {}).get('today_high'):
-            result_payload['price_summary']['today_high'] = candidate_payload['price_summary']['today_high']
-        if not result_payload.get('price_summary', {}).get('today_low') and candidate_payload.get('price_summary', {}).get('today_low'):
-            result_payload['price_summary']['today_low'] = candidate_payload['price_summary']['today_low']
-        if not result_payload.get('price_summary', {}).get('week_high') and candidate_payload.get('price_summary', {}).get('week_high'):
-            result_payload['price_summary']['week_high'] = candidate_payload['price_summary']['week_high']
-        if not result_payload.get('price_summary', {}).get('week_low') and candidate_payload.get('price_summary', {}).get('week_low'):
-            result_payload['price_summary']['week_low'] = candidate_payload['price_summary']['week_low']
-
-        if not result_payload.get('company_essentials', {}).get('market_cap') and candidate_payload.get('company_essentials', {}).get('market_cap'):
-            result_payload['company_essentials']['market_cap'] = candidate_payload['company_essentials']['market_cap']
-        if not result_payload.get('company_essentials', {}).get('pe_ratio') and candidate_payload.get('company_essentials', {}).get('pe_ratio'):
-            result_payload['company_essentials']['pe_ratio'] = candidate_payload['company_essentials']['pe_ratio']
-
-        if (result_payload.get('stock_profile', {}).get('company_name') or '').upper() in {'', symbol.upper()}:
-            result_payload['stock_profile']['company_name'] = candidate_payload.get('stock_profile', {}).get('company_name') or result_payload['stock_profile'].get('company_name')
+            break
+        if yahoo_provider_failed:
+            break
 
     if result_payload is None:
         return _build_empty_stock_payload(symbol)
@@ -991,7 +1214,15 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
         'previous_close': result_payload.get('previous_close'),
         'price_change': result_payload.get('price_change'),
         'price_change_percent': result_payload.get('price_change_percent'),
-        'market_time': result_payload.get('market_time', '')
+        'market_time': result_payload.get('market_time', ''),
+        'data_status': result_payload.get('data_status', 'unavailable'),
+        'data_status_message': result_payload.get('data_status_message', ''),
+        'data_sources': result_payload.get('data_sources', []),
+        'quote_status': result_payload.get('quote_status', 'unavailable'),
+        'quote_source': result_payload.get('quote_source'),
+        'data_updated_at': result_payload.get('data_updated_at'),
+        'value_updated_at': result_payload.get('value_updated_at') or '--',
+        'error': result_payload.get('error')
     }
 
 def get_trending_stocks():
@@ -1007,23 +1238,45 @@ def get_trending_stocks():
             'sector': STOCK_BASE_METADATA.get(symbol_upper, {}).get('sector', 'N/A'),
             'price': 'N/A',
             'change': '0.00',
-            'updated_at': '--'
+            'updated_at': '--',
+            'data_status': 'unavailable',
+            'data_status_message': 'No market price is currently available.'
         })
 
         try:
             live_stock = get_stock_payload_snapshot(symbol_upper, period='7d')
             current_price = live_stock.get('current_price')
             change_pct = live_stock.get('price_change_percent')
-            stock_info = {
-                'name': STOCK_BASE_METADATA['NSE']['name'] if symbol_upper == 'NSE' else live_stock['stock_profile'].get('company_name', symbol_upper),
-                'sector': STOCK_BASE_METADATA['NSE']['sector'] if symbol_upper == 'NSE' else live_stock['stock_profile'].get('sector', 'N/A'),
-                'price': f"{current_price:.2f}" if isinstance(current_price, (int, float)) else 'N/A',
-                'change': f"{change_pct * 100:.2f}" if isinstance(change_pct, (int, float)) else '0.00',
-                'updated_at': live_stock.get('value_updated_at', '--')
-            }
-            _update_fallback_snapshot(symbol_upper, stock_info)
-        except Exception:
-            pass
+            if _safe_float(current_price) is not None:
+                stock_info = {
+                    'name': STOCK_BASE_METADATA['NSE']['name'] if symbol_upper == 'NSE' else live_stock['stock_profile'].get('company_name', symbol_upper),
+                    'sector': STOCK_BASE_METADATA['NSE']['sector'] if symbol_upper == 'NSE' else live_stock['stock_profile'].get('sector', 'N/A'),
+                    'price': f"{current_price:.2f}",
+                    'change': f"{change_pct * 100:.2f}" if isinstance(change_pct, (int, float)) else '0.00',
+                    'updated_at': live_stock.get('value_updated_at', '--'),
+                    'data_status': live_stock.get('data_status', 'partial'),
+                    'data_status_message': live_stock.get('data_status_message', '')
+                }
+                if live_stock.get('quote_status') == 'provider':
+                    _update_fallback_snapshot(symbol_upper, stock_info)
+            elif stock_info.get('price') != 'N/A':
+                stock_info['data_status'] = 'stale'
+                stock_info['data_status_message'] = (
+                    'Showing the last saved market snapshot; the latest provider refresh was unavailable.'
+                )
+            else:
+                stock_info['data_status'] = 'unavailable'
+                stock_info['data_status_message'] = live_stock.get(
+                    'data_status_message',
+                    'No market price is currently available.'
+                )
+        except Exception as exc:
+            app.logger.warning(
+                'Trending stock lookup failed for %s (%s): %s',
+                symbol_upper,
+                type(exc).__name__,
+                str(exc).replace('\n', ' ')[:200]
+            )
 
         trending.append({
             'symbol': symbol_upper,
@@ -1032,6 +1285,8 @@ def get_trending_stocks():
             'price': stock_info['price'],
             'change': stock_info['change'],
             'updated_at': stock_info.get('updated_at', '--'),
+            'data_status': stock_info.get('data_status', 'unknown'),
+            'data_status_message': stock_info.get('data_status_message', '')
         })
 
     return trending
@@ -1380,24 +1635,37 @@ def _build_dashboard_context(symbol, selected_exchange, timeframe, theme='dark')
     predictions = {}
     insights = {}
 
-    try:
-        predictor = get_stock_predictor()
-        predictor.train(symbol_upper)
-        predictions[symbol_upper] = predictor.predict(symbol_upper)
-        insights[symbol_upper] = predictor.get_insights(symbol_upper)
-    except Exception as exc:
-        app.logger.warning('Predictor error for %s: %s', symbol_upper, exc)
+    if stock.get('data_status') == 'unavailable':
         predictions[symbol_upper] = {}
         insights[symbol_upper] = {
-            'direction': 'Data processing',
-            'direction_symbol': '⏳',
+            'direction': 'Unavailable',
+            'direction_symbol': '—',
             'confidence': None,
-            'breakout_confirmation': 'Model training in background. Check back soon.',
-            'forecast': 'Insufficient historical data for predictions',
+            'breakout_confirmation': 'Market data is unavailable.',
+            'forecast': 'A forecast cannot be produced without market data.',
             'predicted_next': None,
-            'advice': 'Showing latest market data. AI insights will be available after training.',
+            'advice': 'AI insights are unavailable until market data can be retrieved.',
             'trailing_stop_pct': None
         }
+    else:
+        try:
+            predictor = get_stock_predictor()
+            predictor.train(symbol_upper)
+            predictions[symbol_upper] = predictor.predict(symbol_upper)
+            insights[symbol_upper] = predictor.get_insights(symbol_upper)
+        except Exception as exc:
+            app.logger.warning('Predictor error for %s: %s', symbol_upper, exc)
+            predictions[symbol_upper] = {}
+            insights[symbol_upper] = {
+                'direction': 'Data processing',
+                'direction_symbol': '⏳',
+                'confidence': None,
+                'breakout_confirmation': 'Model training in background. Check back soon.',
+                'forecast': 'Insufficient historical data for predictions',
+                'predicted_next': None,
+                'advice': 'Showing latest market data. AI insights will be available after training.',
+                'trailing_stop_pct': None
+            }
 
     techno_fundamental = build_techno_fundamental_analysis(
         stock,
@@ -1472,6 +1740,8 @@ def dashboard_data():
         timeframe=context['timeframe'],
         timeframe_labels=context['timeframe_labels'],
         stock=context['stock_data_list'][0],
+        data_status=context['stock_data_list'][0].get('data_status', 'unknown'),
+        data_status_message=context['stock_data_list'][0].get('data_status_message', ''),
         prediction=context['predictions'].get(symbol_upper),
         insight=context['insights'][symbol_upper],
         techno_fundamental=context['techno_fundamental'],
@@ -1519,7 +1789,11 @@ def chart_data():
     if not symbol:
         symbol = "RELIANCE"
     stock = get_stock_payload_snapshot(symbol, period=period, preferred_exchange=preferred_exchange)
-    return jsonify(hist_json=stock["hist_json"])
+    return jsonify(
+        hist_json=stock["hist_json"],
+        data_status=stock.get('data_status', 'unknown'),
+        data_status_message=stock.get('data_status_message', '')
+    )
 
 @app.route("/stock_data")
 def stock_data():
@@ -1532,29 +1806,12 @@ def stock_data():
     try:
         stock = get_stock_payload_snapshot(symbol, period=period, preferred_exchange=preferred_exchange)
     except Exception as e:
-        return jsonify(
-            symbol=symbol.upper(),
-            hist_json=[],
-            current_price=None,
-            previous_close=None,
-            price_change=None,
-            price_change_percent=None,
-            market_time='',
-            price_summary={},
-            company_essentials={},
-            stock_profile={
-                'company_name': symbol.upper(),
-                'sector': 'N/A',
-                'industry': 'N/A',
-                'summary': '',
-                'website': '',
-                'exchange': 'NSE',
-                'market_state': ''
-            },
-            server_time=_current_ist_time_str(),
-            error="Unable to fetch stock data",
-            details=str(e)
-        ), 200
+        stock = _build_empty_stock_payload(symbol)
+        stock['error'] = 'Unable to fetch stock data'
+        stock['details'] = str(e)
+        stock['data_status_message'] = (
+            'Market data providers could not return usable data for this request.'
+        )
 
     return jsonify(stock)
 

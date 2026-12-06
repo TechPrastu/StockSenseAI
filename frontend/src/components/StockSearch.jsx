@@ -66,7 +66,11 @@ export default function StockSearch({
       })
         .then((data) => {
           setPreview(data);
-          setPreviewError(data.current_price == null ? 'Live quote is unavailable right now.' : '');
+          setPreviewError(
+            data.quote_status === 'provider'
+              ? ''
+              : data.data_status_message || 'Live quote is unavailable right now.',
+          );
         })
         .catch((error) => {
           if (error.name !== 'AbortError') {
@@ -187,7 +191,9 @@ export default function StockSearch({
           ) : preview ? (
             <>
               <div>
-                <span className="eyebrow">Quote preview</span>
+                <span className="eyebrow">
+                  {preview.quote_status === 'provider' ? 'Quote preview' : 'Latest available price'}
+                </span>
                 <strong className="preview-company">{preview.stock_profile?.company_name || preview.symbol}</strong>
                 <span className="muted">{preview.symbol} · {preview.stock_profile?.exchange || exchange}</span>
               </div>
@@ -199,6 +205,11 @@ export default function StockSearch({
                     : `${preview.price_change >= 0 ? '+' : ''}${Number(preview.price_change).toFixed(2)} (${preview.price_change_percent == null ? 'N/A' : `${(preview.price_change_percent * 100).toFixed(2)}%`})`}
                 </span>
               </div>
+              {preview.data_status !== 'available' && (
+                <small className="preview-data-status" role="status">
+                  {preview.data_status_message || 'Some quote data is unavailable.'}
+                </small>
+              )}
             </>
           ) : (
             <p className="inline-error" role="status">{previewError}</p>

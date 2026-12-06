@@ -111,6 +111,23 @@ configures a Render Free web service using Gunicorn.
 This config uses Python 3.12 and Gunicorn, not Flask's development server. The app does not currently
 require API keys to start.
 
+### Market-data availability
+
+Market prices and company metadata are best-effort data from Yahoo Finance/yahooquery and NSE. The
+application does not add retries for provider failures or attempt to work around rate limits. It
+fetches metadata modules together, requests the NSE quote once per stock refresh, and uses an
+on-demand per-stock cache rather than a continuously polling stock updater. Complete snapshots are
+cached for 60 seconds; partial, stale, and unavailable results are cached for 5 minutes to prevent
+repeated provider requests during an outage.
+
+Stock responses include `data_status` (`available`, `partial`, `stale`, or `unavailable`),
+`data_status_message`, `data_sources`, and quote freshness/source fields. A stale response retains
+the last known values and identifies them as cached; missing provider data is not replaced with
+invented prices. `yfinance` historical requests use a 10-second timeout. The existing yahooquery and
+nsetools clients do not expose a compatible per-call timeout through the current integration, so
+their transport-level timeout remains a provider-library limitation. No replacement-provider
+credentials are configured or required.
+
 **Free-tier limitations:** Render Free web services sleep after 15 minutes without traffic and can
 take about a minute to wake on the next visit. Their filesystem is temporary, so cached models and
 the top-searched-stock history can be lost when the service sleeps, restarts, or redeploys. Free
