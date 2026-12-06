@@ -9,6 +9,9 @@ myenv/
 env/
 venv/
 .venv/
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
 
 # Jupyter
 .ipynb_checkpoints/
