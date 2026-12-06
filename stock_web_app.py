@@ -722,8 +722,17 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
 
         try:
             info = _run_yf_call(lambda: ticker.info) or {}
-        except Exception:
+        except Exception as exc:
             info = {}
+            app.logger.warning(
+                'yfinance info lookup failed for %s (%s): %s',
+                yf_symbol,
+                type(exc).__name__,
+                str(exc).replace('\n', ' ')[:200]
+            )
+        else:
+            if not info:
+                app.logger.warning('yfinance info returned no fields for %s', yf_symbol)
 
         yq_profile = {}
         yq_detail = {}
@@ -736,20 +745,42 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
                 return section
             return {}
 
-        try:
-            raw_profile = _safe_yq_section(yq_ticker.summary_profile)
-            raw_detail = _safe_yq_section(yq_ticker.summary_detail)
-            raw_financial = _safe_yq_section(yq_ticker.financial_data)
-            raw_price = _safe_yq_section(yq_ticker.price)
-            raw_quote = _safe_yq_section(yq_ticker.quote_type)
+        yq_errors = []
 
-            yq_profile = _safe_yq_section(raw_profile.get(yf_symbol, {}))
-            yq_detail = _safe_yq_section(raw_detail.get(yf_symbol, {}))
-            yq_financial = _safe_yq_section(raw_financial.get(yf_symbol, {}))
-            yq_price = _safe_yq_section(raw_price.get(yf_symbol, {}))
-            yq_quote = _safe_yq_section(raw_quote.get(yf_symbol, {}))
-        except Exception:
-            pass
+        def _load_yq_section(section_name):
+            try:
+                raw_section = _safe_yq_section(getattr(yq_ticker, section_name))
+            except Exception as exc:
+                yq_errors.append(
+                    f'{section_name}={type(exc).__name__}: '
+                    f'{str(exc).replace(chr(10), " ")[:160]}'
+                )
+                return {}
+            return _safe_yq_section(raw_section.get(yf_symbol, {}))
+
+        yq_profile = _load_yq_section('summary_profile')
+        yq_detail = _load_yq_section('summary_detail')
+        yq_financial = _load_yq_section('financial_data')
+        yq_price = _load_yq_section('price')
+        yq_quote = _load_yq_section('quote_type')
+
+        yq_empty_sections = [
+            name for name, section in (
+                ('summary_profile', yq_profile),
+                ('summary_detail', yq_detail),
+                ('financial_data', yq_financial),
+                ('price', yq_price),
+                ('quote_type', yq_quote)
+            )
+            if not section
+        ]
+        if yq_empty_sections or yq_errors:
+            app.logger.warning(
+                'Yahooquery metadata for %s: empty_sections=%s errors=%s',
+                yf_symbol,
+                ','.join(yq_empty_sections) or 'none',
+                '; '.join(yq_errors) or 'none'
+            )
 
         yfinance_fields = {
             'Current Price': info.get('currentPrice'),
@@ -836,6 +867,8 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
         nse_info = {}
         try:
             nse_data = get_nse().get_quote(symbol.lower())
+            if not isinstance(nse_data, dict):
+                nse_data = {}
             nse_info = {
                 'Last Traded Price': nse_data.get('lastPrice'),
                 'Day High': nse_data.get('dayHigh'),
@@ -856,8 +889,16 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
                 current_price = nse_current_price
             if previous_close is None and nse_previous_close is not None:
                 previous_close = nse_previous_close
-        except Exception:
+            if not any(nse_info.values()):
+                app.logger.warning('NSE quote returned no fields for %s', symbol.upper())
+        except Exception as exc:
             nse_info = {}
+            app.logger.warning(
+                'NSE quote lookup failed for %s (%s): %s',
+                symbol.upper(),
+                type(exc).__name__,
+                str(exc).replace('\n', ' ')[:200]
+            )
 
         market_time = yq_price.get('regularMarketTime') or info.get('regularMarketTime') or ''
         if isinstance(market_time, (int, float)) and market_time > 0:

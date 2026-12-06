@@ -218,11 +218,15 @@ class TestStockPriceFallback(unittest.TestCase):
         mock_ticker.info = {}
         mock_get_nse.return_value.get_quote.return_value = {}
 
-        result = get_stock_data('TCS', period='1d')
+        with self.assertLogs(app.logger, level='WARNING') as log_output:
+            result = get_stock_data('TCS', period='1d')
 
         self.assertEqual(result['current_price'], 2546.0)
         self.assertIsNone(result['previous_close'])
         self.assertIsNone(result['price_change'])
+        self.assertTrue(any('yfinance info returned no fields for TCS.NS' in message for message in log_output.output))
+        self.assertTrue(any('Yahooquery metadata for TCS.NS' in message for message in log_output.output))
+        self.assertTrue(any('NSE quote returned no fields for TCS' in message for message in log_output.output))
 
 
 if __name__ == '__main__':
