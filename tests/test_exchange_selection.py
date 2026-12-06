@@ -1,5 +1,6 @@
 import os
 import sys
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -15,6 +16,7 @@ from stock_web_app import (
     _build_dynamic_fallback_data,
     get_trending_stocks,
     _canonical_company_name,
+    _run_yf_call,
 )
 
 
@@ -197,6 +199,56 @@ class TestDashboardExchangeFallback(unittest.TestCase):
 
 
 class TestStockPriceFallback(unittest.TestCase):
+    def test_yfinance_calls_do_not_redirect_stderr_between_threads(self):
+        original_stderr = sys.stderr
+        first_entered = threading.Event()
+        second_entered = threading.Event()
+        release_first = threading.Event()
+        release_second = threading.Event()
+        first_finished = threading.Event()
+        second_finished = threading.Event()
+        errors = []
+
+        def wait_for_release(release, entered):
+            entered.set()
+            if not release.wait(timeout=5):
+                raise TimeoutError('Timed out waiting to release yfinance call')
+
+        def invoke(release, entered, finished):
+            try:
+                _run_yf_call(wait_for_release, release, entered)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                finished.set()
+
+        first = threading.Thread(
+            target=invoke,
+            args=(release_first, first_entered, first_finished)
+        )
+        second = threading.Thread(
+            target=invoke,
+            args=(release_second, second_entered, second_finished)
+        )
+        with patch.dict(os.environ, {'STOCKSENSE_ENV': 'production'}):
+            try:
+                first.start()
+                second.start()
+                self.assertTrue(first_entered.wait(timeout=5))
+                self.assertTrue(second_entered.wait(timeout=5))
+                release_first.set()
+                self.assertTrue(first_finished.wait(timeout=5))
+                release_second.set()
+                self.assertTrue(second_finished.wait(timeout=5))
+                self.assertFalse(errors)
+                self.assertIs(sys.stderr, original_stderr)
+            finally:
+                release_first.set()
+                release_second.set()
+                first.join(timeout=5)
+                second.join(timeout=5)
+                sys.stderr = original_stderr
+
     @patch('stock_web_app.get_nse')
     @patch('yahooquery.Ticker')
     @patch('yfinance.Ticker')
