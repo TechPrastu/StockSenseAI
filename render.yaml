@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: stocksenseai
+    runtime: python
+    plan: free
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: "gunicorn --workers 1 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT stock_web_app:app"
+    autoDeployTrigger: commit
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.3
+      - key: STOCKSENSE_ENV
+        value: production
