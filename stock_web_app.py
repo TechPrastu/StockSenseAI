@@ -190,7 +190,10 @@ def _build_dynamic_fallback_data(symbols):
             entry_fallback = entry.get('fallback', {}) if isinstance(entry.get('fallback', {}), dict) else {}
             base_meta = STOCK_BASE_METADATA.get(symbol_upper, {})
             fallback[symbol_upper] = {
-                'name': base_meta.get('name') if symbol_upper == 'NSE' else entry_fallback.get('name', base_meta.get('name', symbol_upper)),
+                'name': _canonical_company_name(
+                    symbol_upper,
+                    entry_fallback.get('name', base_meta.get('name'))
+                ),
                 'sector': base_meta.get('sector') if symbol_upper == 'NSE' else entry_fallback.get('sector', base_meta.get('sector', 'N/A')),
                 'price': entry_fallback.get('price', 'N/A'),
                 'change': entry_fallback.get('change', '0.00'),
@@ -424,6 +427,13 @@ def _normalize_symbol(symbol):
     return (symbol or '').strip().split(',')[0].strip().upper()
 
 
+def _canonical_company_name(symbol, provider_name=None):
+    symbol_upper = _normalize_symbol(symbol)
+    if symbol_upper == 'NSE':
+        return STOCK_BASE_METADATA[symbol_upper]['name']
+    return provider_name or symbol_upper
+
+
 def _normalize_period(period):
     return (period or '1y').strip().lower()
 
@@ -482,6 +492,11 @@ def _stock_cache_key(symbol, period, preferred_exchange='NSE'):
 
 
 def _build_stock_payload(stock):
+    profile = stock['stock_profile']
+    profile['company_name'] = _canonical_company_name(
+        stock['symbol'],
+        profile.get('company_name')
+    )
     return {
         'symbol': stock['symbol'],
         'hist_json': stock['hist_json'],
@@ -756,6 +771,15 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
 
         current_price = yq_price.get('regularMarketPrice') or info.get('currentPrice')
         previous_close = yq_price.get('regularMarketPreviousClose') or info.get('previousClose')
+        history_closes = [
+            close for close in (_safe_float(row.get('Close')) for row in hist_data)
+            if close is not None
+        ]
+        if current_price is None and history_closes:
+            current_price = history_closes[-1]
+        if previous_close is None and period != '1d' and len(history_closes) > 1:
+            previous_close = history_closes[-2]
+
         change = None
         change_percent = None
         if current_price is not None and previous_close is not None:
@@ -796,7 +820,10 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
         }
 
         company_info = {
-            'company_name': yq_quote.get('longName') or yq_quote.get('shortName') or info.get('shortName') or symbol.upper(),
+            'company_name': _canonical_company_name(
+                symbol,
+                yq_quote.get('longName') or yq_quote.get('shortName') or info.get('shortName')
+            ),
             'sector': yq_profile.get('sectorDisp') or info.get('sector'),
             'industry': yq_profile.get('industryDisp') or info.get('industry'),
             'summary': yq_profile.get('longBusinessSummary') or '',
@@ -1302,10 +1329,23 @@ def dashboard():
     }
     timeframe = timeframe if timeframe in timeframe_labels else 'swing'
 
+    requested_exchange = selected_exchange
+
     # Add to recent searches
     add_recent_search(symbol)
 
     stock_data_list = [get_stock_payload_snapshot(symbol, period='1y', preferred_exchange=selected_exchange)]
+    stock = stock_data_list[0]
+    actual_exchange = normalize_exchange(
+        stock.get('stock_profile', {}).get('exchange') or selected_exchange
+    )
+    exchange_fallback = (
+        stock.get('current_price') is not None
+        and actual_exchange != requested_exchange
+    )
+    if exchange_fallback:
+        selected_exchange = actual_exchange
+
     peer_stocks = get_trending_stocks()
 
     # AI Prediction
@@ -1347,6 +1387,8 @@ def dashboard():
         timeframe=timeframe,
         timeframe_labels=timeframe_labels,
         techno_fundamental=techno_fundamental,
+        exchange_fallback=exchange_fallback,
+        requested_exchange=requested_exchange,
         stock_data_list=stock_data_list,
         predictions=predictions,
         insights=insights_dict,

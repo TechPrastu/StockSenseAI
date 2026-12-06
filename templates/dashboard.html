@@ -26,6 +26,11 @@
                     <button type="button" class="theme-toggle" onclick="toggleTheme()" aria-label="Toggle color theme" title="Toggle color theme">🌙</button>
                 </div>
             </div>
+            {% if exchange_fallback %}
+            <p class="exchange-fallback-notice" role="status">
+                No quote found on {{ requested_exchange }} for {{ symbol }}; switched to {{ selected_exchange }}.
+            </p>
+            {% endif %}
             <form method="POST" class="dashboard-form" id="dashboard-form">
                 <label class="search-field">
                     <span>Search stock symbol</span>

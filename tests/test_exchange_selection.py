@@ -1,21 +1,30 @@
 import os
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from stock_web_app import (
+    app,
     normalize_exchange,
     get_exchange_candidates,
     get_exchange_symbols,
+    get_stock_data,
     build_techno_fundamental_analysis,
     _build_dynamic_fallback_data,
     get_trending_stocks,
+    _canonical_company_name,
 )
 
 
 class TestExchangeSelection(unittest.TestCase):
+    def test_nse_symbol_uses_full_canonical_company_name(self):
+        self.assertEqual(
+            _canonical_company_name('NSE', 'National Stock Exchange of Ind'),
+            'National Stock Exchange of India Limited'
+        )
+
     def test_default_exchange_is_nse(self):
         self.assertEqual(normalize_exchange(None), 'NSE')
         self.assertEqual(normalize_exchange(''), 'NSE')
@@ -115,6 +124,105 @@ class TestTrendingCompanyName(unittest.TestCase):
 
         self.assertEqual(trending[0]['name'], 'National Stock Exchange of India Limited')
         self.assertEqual(trending[0]['sector'], 'Financial Services')
+
+
+class TestDashboardExchangeFallback(unittest.TestCase):
+    def test_dashboard_switches_to_exchange_with_available_quote(self):
+        app.config['TESTING'] = True
+        predictor = MagicMock()
+        predictor.get_insights.return_value = {
+            'direction': 'Neutral',
+            'direction_symbol': '→',
+            'confidence': None,
+            'breakout_confirmation': 'No breakout detected',
+            'forecast': 'Forecast unavailable',
+            'predicted_next': None,
+            'advice': 'No advice available',
+            'trailing_stop_pct': None,
+        }
+        stock = {
+            'symbol': 'TEST',
+            'hist_json': [],
+            'current_price': 123.0,
+            'previous_close': 122.0,
+            'price_change': 1.0,
+            'price_change_percent': 1 / 122,
+            'market_time': 'Today',
+            'value_updated_at': 'Today',
+            'price_summary': {
+                'today_high': 'N/A',
+                'today_low': 'N/A',
+                'week_high': 'N/A',
+                'week_low': 'N/A',
+            },
+            'company_essentials': {
+                'market_cap': 'N/A',
+                'enterprise_value': 'N/A',
+                'no_of_shares': 'N/A',
+                'pe_ratio': 'N/A',
+                'pb_ratio': 'N/A',
+                'book_value': 'N/A',
+                'cash': 'N/A',
+                'promoter_holding': 'N/A',
+                'debt': 'N/A',
+                'eps': 'N/A',
+            },
+            'stock_profile': {
+                'company_name': 'Test Company',
+                'website': '',
+                'exchange': 'BSE',
+                'market_state': 'CLOSED',
+                'summary': '',
+            },
+        }
+
+        for requested_exchange, actual_exchange in [('NSE', 'BSE'), ('BSE', 'NSE')]:
+            with self.subTest(requested_exchange=requested_exchange):
+                stock['stock_profile']['exchange'] = actual_exchange
+                with patch('stock_web_app.add_recent_search'), \
+                     patch('stock_web_app.get_stock_payload_snapshot', return_value=stock), \
+                     patch('stock_web_app.get_trending_stocks', return_value=[]), \
+                     patch('stock_web_app.get_stock_predictor', return_value=predictor):
+                    response = app.test_client().get(
+                        f'/dashboard?symbol=TEST&exchange={requested_exchange}'
+                    )
+
+                html = response.get_data(as_text=True)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(
+                    f'No quote found on {requested_exchange} for TEST; switched to {actual_exchange}.',
+                    html
+                )
+                self.assertIn(f'name="exchange" value="{actual_exchange}" checked', html)
+
+
+class TestStockPriceFallback(unittest.TestCase):
+    @patch('stock_web_app.get_nse')
+    @patch('yahooquery.Ticker')
+    @patch('yfinance.Ticker')
+    def test_uses_latest_chart_close_when_quote_metadata_is_missing(
+        self,
+        mock_yfinance_ticker,
+        _mock_yahooquery_ticker,
+        mock_get_nse
+    ):
+        import pandas as pd
+
+        history = pd.DataFrame(
+            {'Close': [2540.0, 2546.0], 'Volume': [100, 200]},
+            index=pd.to_datetime(['2026-12-04 15:20', '2026-12-04 15:25'])
+        )
+        history.index.name = 'Datetime'
+        mock_ticker = mock_yfinance_ticker.return_value
+        mock_ticker.history.return_value = history
+        mock_ticker.info = {}
+        mock_get_nse.return_value.get_quote.return_value = {}
+
+        result = get_stock_data('TCS', period='1d')
+
+        self.assertEqual(result['current_price'], 2546.0)
+        self.assertIsNone(result['previous_close'])
+        self.assertIsNone(result['price_change'])
 
 
 if __name__ == '__main__':
