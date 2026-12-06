@@ -1,31 +1,31 @@
 {
   "TCS": {
-    "count": 7,
-    "last_searched_at": "10:11:16 IST",
+    "count": 10,
+    "last_searched_at": "22:51:34 IST",
     "fallback": {
       "name": "Tata Consultancy Services Limited",
       "sector": "Technology",
       "price": "2546.00",
       "change": "1.84",
-      "updated_at": "21:39:45 IST"
+      "updated_at": "23:10:02 IST"
     },
-    "last_updated_at": "21:39:45 IST"
+    "last_updated_at": "23:10:02 IST"
   },
   "INFY": {
-    "count": 4,
-    "last_searched_at": "21:08:40 IST",
+    "count": 7,
+    "last_searched_at": "22:04:56 IST",
     "fallback": {
       "name": "Infosys Limited",
       "sector": "Technology",
       "price": "1171.30",
       "change": "1.69",
-      "updated_at": "21:39:45 IST"
+      "updated_at": "23:10:02 IST"
     },
-    "last_updated_at": "21:39:45 IST"
+    "last_updated_at": "23:10:02 IST"
   },
   "RELIANCE": {
-    "count": 1,
-    "last_searched_at": "09:53:04 IST",
+    "count": 2,
+    "last_searched_at": "22:41:54 IST",
     "fallback": {
       "name": "Reliance Industries Limited",
       "sector": "Energy",
@@ -36,16 +36,16 @@
     "last_updated_at": "08:51:51 IST"
   },
   "BSE": {
-    "count": 6,
-    "last_searched_at": "08:42:52 IST",
+    "count": 7,
+    "last_searched_at": "22:43:41 IST",
     "fallback": {
       "name": "BSE Limited",
       "sector": "Financial Services",
       "price": "4121.40",
       "change": "1.05",
-      "updated_at": "21:39:45 IST"
+      "updated_at": "23:10:02 IST"
     },
-    "last_updated_at": "21:39:45 IST"
+    "last_updated_at": "23:10:02 IST"
   },
   "CDSL": {
     "count": 1,
@@ -146,9 +146,9 @@
       "sector": "Financial Services",
       "price": "2322.85",
       "change": "0.09",
-      "updated_at": "21:39:45 IST"
+      "updated_at": "23:10:02 IST"
     },
-    "last_updated_at": "21:39:45 IST"
+    "last_updated_at": "23:10:02 IST"
   },
   "AYM SYNTEX": {
     "count": 1,
@@ -162,15 +162,37 @@
     }
   },
   "AYMSYNTEX": {
-    "count": 3,
-    "last_searched_at": "21:39:45 IST",
+    "count": 6,
+    "last_searched_at": "22:48:04 IST",
     "fallback": {
       "name": "AYM Syntex Limited",
       "sector": "Consumer Cyclical",
       "price": "253.95",
       "change": "-0.76",
-      "updated_at": "21:39:45 IST"
+      "updated_at": "23:10:02 IST"
     },
-    "last_updated_at": "21:39:45 IST"
+    "last_updated_at": "23:10:02 IST"
+  },
+  "AARTECH": {
+    "count": 1,
+    "last_searched_at": "23:08:13 IST",
+    "fallback": {
+      "name": "AARTECH",
+      "sector": "N/A",
+      "price": "N/A",
+      "change": "0.00",
+      "updated_at": "--"
+    }
+  },
+  "GROWW": {
+    "count": 1,
+    "last_searched_at": "23:09:59 IST",
+    "fallback": {
+      "name": "GROWW",
+      "sector": "N/A",
+      "price": "N/A",
+      "change": "0.00",
+      "updated_at": "--"
+    }
   }
 }
