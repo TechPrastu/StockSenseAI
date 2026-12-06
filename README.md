@@ -72,6 +72,28 @@ StockSenseAI
 
 3. Search for stock symbols like `RELIANCE`, `TCS`, or `INFY` to view the dashboard and stock overview.
 
+### Deploy from GitHub for access on any device
+
+GitHub stores the source code, while Render runs the Flask web server. The root-level `render.yaml`
+configures a Render Free web service using Gunicorn.
+
+1. Push this repository, including `render.yaml` and `requirements.txt`, to GitHub.
+2. Sign in to [Render](https://render.com/) and connect your GitHub account.
+3. In the Render Dashboard, choose **New → Blueprint**, select this repository, and apply the
+   `render.yaml` configuration.
+4. Wait for the first build and deploy to finish. Render will provide a public `*.onrender.com`
+   address that you can open from any device. Keep automatic deploys enabled to deploy future GitHub
+   commits.
+
+This config uses Python 3.12 and Gunicorn, not Flask's development server. The app does not currently
+require API keys to start.
+
+**Free-tier limitations:** Render Free web services sleep after 15 minutes without traffic and can
+take about a minute to wake on the next visit. Their filesystem is temporary, so cached models and
+the top-searched-stock history can be lost when the service sleeps, restarts, or redeploys. Free
+instances are intended for hobby/testing use, not production uptime. The site is public to anyone
+with its URL; this app does not have user authentication, so do not add private data.
+
 ### Command-Line Interface (CLI)
 
 Run stock lookups from the terminal:

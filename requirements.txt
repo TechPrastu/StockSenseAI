@@ -1,8 +1,8 @@
 Flask
+gunicorn
 yfinance
 nsetools
 pandas
 scikit-learn
-tensorflow
 yahooquery
 exchange_calendars
