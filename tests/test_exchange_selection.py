@@ -2,6 +2,7 @@ import os
 import sys
 import threading
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -142,6 +143,7 @@ class TestDashboardExchangeFallback(unittest.TestCase):
             'advice': 'No advice available',
             'trailing_stop_pct': None,
         }
+        predictor.predict.return_value = {'predicted_price': 123.0}
         stock = {
             'symbol': 'TEST',
             'hist_json': [],
@@ -182,20 +184,32 @@ class TestDashboardExchangeFallback(unittest.TestCase):
             with self.subTest(requested_exchange=requested_exchange):
                 stock['stock_profile']['exchange'] = actual_exchange
                 with patch('stock_web_app.add_recent_search'), \
+                     patch('stock_web_app.FRONTEND_DIST', Path('/missing-frontend-build')), \
                      patch('stock_web_app.get_stock_payload_snapshot', return_value=stock), \
                      patch('stock_web_app.get_trending_stocks', return_value=[]), \
                      patch('stock_web_app.get_stock_predictor', return_value=predictor):
-                    response = app.test_client().get(
+                    client = app.test_client()
+                    response = client.get(
+                        f'/api/dashboard?symbol=TEST&exchange={requested_exchange}'
+                    )
+                    legacy_response = client.get(
                         f'/dashboard?symbol=TEST&exchange={requested_exchange}'
                     )
 
-                html = response.get_data(as_text=True)
+                payload = response.get_json()
                 self.assertEqual(response.status_code, 200)
+                self.assertEqual(payload['symbol'], 'TEST')
+                self.assertEqual(payload['requested_exchange'], requested_exchange)
+                self.assertEqual(payload['selected_exchange'], actual_exchange)
+                self.assertTrue(payload['exchange_fallback'])
+                self.assertEqual(payload['stock']['stock_profile']['exchange'], actual_exchange)
+                legacy_html = legacy_response.get_data(as_text=True)
+                self.assertEqual(legacy_response.status_code, 200)
+                self.assertIn('Test Company', legacy_html)
                 self.assertIn(
                     f'No quote found on {requested_exchange} for TEST; switched to {actual_exchange}.',
-                    html
+                    legacy_html
                 )
-                self.assertIn(f'name="exchange" value="{actual_exchange}" checked', html)
 
 
 class TestStockPriceFallback(unittest.TestCase):

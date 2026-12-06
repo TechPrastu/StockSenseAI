@@ -9,6 +9,7 @@ StockSenseAI is a web application and command-line tool for Indian stock market 
 - **Dashboard Analytics**: View stock overview, company essentials, price charts, historical trend data, and AI prediction insights.
 - **Top Searched Stocks**: Dashboard highlights frequently searched NSE stocks as a “Top Searched Stocks” table.
 - **Custom Themes**: Light and dark theme support for better readability.
+- **Responsive React UI**: React and Vite frontend with Flask API integration; production assets are served by Flask.
 - **AI Predictions**: Historical model-based insights and direction forecasts for selected stocks.
 - **CLI Support**: Use the command-line interface for quick stock lookup and AI-driven insights.
 - **GitHub Actions CI**: Workflow coverage includes Python test and lint pipelines with Python 3.12 support.
@@ -29,11 +30,16 @@ StockSenseAI
 │   └── utils.py
 ├── static
 │   └── style.css
+├── frontend
+│   ├── src
+│   ├── package.json
+│   └── vite.config.js
 ├── templates
 │   ├── dashboard.html
 │   └── home.html
 ├── tests
 │   ├── __init__.py
+│   ├── test_exchange_selection.py
 │   └── test_predictor.py
 ├── cli_app.py
 ├── inspect_yq.py
@@ -56,21 +62,38 @@ StockSenseAI
    pip install -r requirements.txt
    ```
 
+3. Install Node.js 22.20.0 (or a compatible Node.js 22 release) to build the React frontend.
+
 ## Usage
 
 ### Web Application
 
-1. Start the Flask app:
+For frontend development with Vite, start Flask in one terminal:
    ```bash
    python stock_web_app.py
    ```
 
-2. Open your browser and go to:
-   ```text
-   http://127.0.0.1:5000/
+Then start Vite in another terminal:
+   ```bash
+   cd frontend
+   npm ci
+   npm run dev
    ```
 
-3. Search for stock symbols like `RELIANCE`, `TCS`, or `INFY` to view the dashboard and stock overview.
+Open `http://127.0.0.1:5173/`. Vite proxies API requests to Flask at `http://127.0.0.1:5000`; set
+`VITE_API_PROXY_TARGET` in `frontend/.env.local` if Flask runs at a different address.
+
+To build the frontend and serve it from Flask, run:
+   ```bash
+   cd frontend
+   npm ci
+   npm run build
+   cd ..
+   python stock_web_app.py
+   ```
+Then open `http://127.0.0.1:5000/`. If `frontend/dist` is absent, Flask continues to serve the
+legacy templates. `VITE_API_BASE_URL` can be set at build time when the frontend is hosted separately;
+the API host must allow requests from that frontend origin.
 
 ### Deploy from GitHub for access on any device
 
@@ -106,10 +129,18 @@ python cli_app.py --help
 
 ## Testing
 
-Run the unit tests with pytest:
+Run the Python unit tests:
 
 ```bash
-pytest tests/test_predictor.py -q
+python -m unittest discover -s tests -v
+```
+
+Build the React application with:
+
+```bash
+cd frontend
+npm ci
+npm run build
 ```
 
 ## Key Notes

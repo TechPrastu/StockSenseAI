@@ -1,4 +1,4 @@
-from flask import Flask, render_template, request, jsonify
+from flask import Flask, render_template, request, jsonify, send_from_directory
 from datetime import datetime, time, timezone, timedelta
 import threading
 import time as time_module
@@ -28,6 +28,12 @@ _exchange_symbol_cache_lock = threading.Lock()
 _exchange_symbol_cache = {}
 
 TOP_SEARCHED_FILE = Path(__file__).resolve().parent / 'data' / 'top_searched_stocks.json'
+FRONTEND_DIST = Path(__file__).resolve().parent / 'frontend' / 'dist'
+TIMEFRAME_LABELS = {
+    'swing': 'Swing trade (2–8 weeks)',
+    'medium': 'Medium-term (6–18 months)',
+    'long': 'Long-term (3+ years)'
+}
 DEFAULT_TRENDING_STOCKS = ['RELIANCE', 'TCS', 'INFY', 'HDFC', 'BAJAJFINSV']
 DEFAULT_STOCK_SYMBOLS = ['RELIANCE', 'TCS', 'INFY', 'HDFC', 'BAJAJFINSV', 'HINDUNILVR', 'LT', 'ASIANPAINT', 'AXISBANK', 'HCLTECH', 'ONGC', 'CDSL', 'WIPRO', 'MARUTI', 'BHARTIARTL', 'SBIN', 'ICICIBANK', 'KOTAKBANK', 'SUNPHARMA', 'TECHM', 'POWERGRID', 'JSWSTEEL', 'ADANIGREEN', 'TATASTEEL', 'GRASIM', 'BPCL', 'IOCL', 'APOLLOHOSP', 'DRREDDY']
 DEFAULT_BSE_SYMBOLS = ['RELIANCE', 'TCS', 'INFY', 'HDFC', 'SBIN', 'ICICIBANK', 'KOTAKBANK', 'AXISBANK', 'HDFCBANK', 'ITC', 'LT', 'MARUTI', 'BAJAJFINSV', 'BHARTIARTL', 'TATASTEEL', 'SUNPHARMA', 'TECHM', 'POWERGRID', 'JSWSTEEL']
@@ -1296,6 +1302,9 @@ def fetch_index_quote_data():
 
 @app.route("/")
 def home():
+    if (FRONTEND_DIST / 'index.html').is_file():
+        return send_from_directory(FRONTEND_DIST, 'index.html')
+
     theme = request.args.get("theme", "light")
     selected_exchange = normalize_exchange(request.args.get("exchange"))
     trending_stocks = get_trending_stocks()
@@ -1339,8 +1348,84 @@ def home():
         selected_exchange=selected_exchange
     )
 
+
+@app.route('/assets/<path:filename>')
+def frontend_asset(filename):
+    return send_from_directory(str(FRONTEND_DIST / 'assets'), filename)
+
+
+def _build_dashboard_context(symbol, selected_exchange, timeframe, theme='dark'):
+    symbol = _normalize_symbol(symbol) or 'RELIANCE'
+    selected_exchange = normalize_exchange(selected_exchange)
+    timeframe = timeframe if timeframe in TIMEFRAME_LABELS else 'swing'
+    requested_exchange = selected_exchange
+
+    add_recent_search(symbol)
+    stock_data_list = [
+        get_stock_payload_snapshot(symbol, period='1y', preferred_exchange=selected_exchange)
+    ]
+    stock = stock_data_list[0]
+    actual_exchange = normalize_exchange(
+        stock.get('stock_profile', {}).get('exchange') or selected_exchange
+    )
+    exchange_fallback = (
+        stock.get('current_price') is not None
+        and actual_exchange != requested_exchange
+    )
+    if exchange_fallback:
+        selected_exchange = actual_exchange
+
+    peer_stocks = get_trending_stocks()
+    symbol_upper = symbol.upper()
+    predictions = {}
+    insights = {}
+
+    try:
+        predictor = get_stock_predictor()
+        predictor.train(symbol_upper)
+        predictions[symbol_upper] = predictor.predict(symbol_upper)
+        insights[symbol_upper] = predictor.get_insights(symbol_upper)
+    except Exception as exc:
+        app.logger.warning('Predictor error for %s: %s', symbol_upper, exc)
+        predictions[symbol_upper] = {}
+        insights[symbol_upper] = {
+            'direction': 'Data processing',
+            'direction_symbol': '⏳',
+            'confidence': None,
+            'breakout_confirmation': 'Model training in background. Check back soon.',
+            'forecast': 'Insufficient historical data for predictions',
+            'predicted_next': None,
+            'advice': 'Showing latest market data. AI insights will be available after training.',
+            'trailing_stop_pct': None
+        }
+
+    techno_fundamental = build_techno_fundamental_analysis(
+        stock,
+        insights[symbol_upper],
+        TIMEFRAME_LABELS[timeframe]
+    )
+
+    return {
+        'symbol': symbol_upper,
+        'theme': theme,
+        'selected_exchange': selected_exchange,
+        'requested_exchange': requested_exchange,
+        'timeframe': timeframe,
+        'timeframe_labels': TIMEFRAME_LABELS,
+        'techno_fundamental': techno_fundamental,
+        'exchange_fallback': exchange_fallback,
+        'stock_data_list': stock_data_list,
+        'predictions': predictions,
+        'insights': insights,
+        'peer_stocks': peer_stocks
+    }
+
+
 @app.route("/dashboard", methods=["GET", "POST"])
 def dashboard():
+    if request.method == 'GET' and (FRONTEND_DIST / 'index.html').is_file():
+        return send_from_directory(FRONTEND_DIST, 'index.html')
+
     if request.method == "POST":
         symbol = request.form.get("symbol", "RELIANCE").strip().split(",")[0].strip()
         theme = request.form.get("theme", "dark")
@@ -1354,77 +1439,43 @@ def dashboard():
 
     if not symbol:
         symbol = "RELIANCE"
-    timeframe_labels = {
-        'swing': 'Swing trade (2–8 weeks)',
-        'medium': 'Medium-term (6–18 months)',
-        'long': 'Long-term (3+ years)'
-    }
-    timeframe = timeframe if timeframe in timeframe_labels else 'swing'
+    context = _build_dashboard_context(symbol, selected_exchange, timeframe, theme)
+    return render_template("dashboard.html", **context)
 
-    requested_exchange = selected_exchange
 
-    # Add to recent searches
-    add_recent_search(symbol)
-
-    stock_data_list = [get_stock_payload_snapshot(symbol, period='1y', preferred_exchange=selected_exchange)]
-    stock = stock_data_list[0]
-    actual_exchange = normalize_exchange(
-        stock.get('stock_profile', {}).get('exchange') or selected_exchange
+@app.route('/api/home')
+def home_data():
+    return jsonify(
+        selected_exchange=normalize_exchange(request.args.get('exchange')),
+        trending_stocks=get_trending_stocks()
     )
-    exchange_fallback = (
-        stock.get('current_price') is not None
-        and actual_exchange != requested_exchange
-    )
-    if exchange_fallback:
-        selected_exchange = actual_exchange
 
-    peer_stocks = get_trending_stocks()
 
-    # AI Prediction
-    predictions = {}
-    insights_dict = {}
-    symbol_upper = symbol.upper()
-    
+@app.route('/api/dashboard')
+def dashboard_data():
+    symbol = request.args.get('symbol', 'RELIANCE').strip().split(',')[0].strip()
+    exchange = normalize_exchange(request.args.get('exchange'))
+    timeframe = request.args.get('timeframe', 'swing')
+
     try:
-        get_stock_predictor().train(symbol_upper)
-        predictions[symbol_upper] = get_stock_predictor().predict(symbol_upper)
-        insights_dict[symbol_upper] = get_stock_predictor().get_insights(symbol_upper)
-    except Exception as e:
-        # Gracefully handle prediction errors (delisted stocks, API failures, model not trained, etc.)
-        error_msg = str(e)
-        get_logger().warning(f"Predictor error for {symbol_upper}: {error_msg}")
-        predictions[symbol_upper] = {}
-        insights_dict[symbol_upper] = {
-            'direction': 'Data processing',
-            'direction_symbol': '⏳',
-            'confidence': None,
-            'breakout_confirmation': 'Model training in background. Check back soon.',
-            'forecast': 'Insufficient historical data for predictions',
-            'predicted_next': None,
-            'advice': 'Showing latest market data. AI insights will be available after training.',
-            'trailing_stop_pct': None
-        }
+        context = _build_dashboard_context(symbol, exchange, timeframe)
+    except Exception as exc:
+        app.logger.exception('Dashboard API failed for %s', symbol or 'RELIANCE')
+        return jsonify(error='Unable to load dashboard data', details=str(exc)), 500
 
-    techno_fundamental = build_techno_fundamental_analysis(
-        stock_data_list[0],
-        insights_dict[symbol_upper],
-        timeframe_labels[timeframe]
-    )
-
-    return render_template(
-        "dashboard.html",
+    symbol_upper = context['symbol']
+    return jsonify(
         symbol=symbol_upper,
-        theme=theme,
-        selected_exchange=selected_exchange,
-        timeframe=timeframe,
-        timeframe_labels=timeframe_labels,
-        techno_fundamental=techno_fundamental,
-        exchange_fallback=exchange_fallback,
-        requested_exchange=requested_exchange,
-        stock_data_list=stock_data_list,
-        predictions=predictions,
-        insights=insights_dict,
-        peer_stocks=peer_stocks
+        selected_exchange=context['selected_exchange'],
+        requested_exchange=context['requested_exchange'],
+        exchange_fallback=context['exchange_fallback'],
+        timeframe=context['timeframe'],
+        timeframe_labels=context['timeframe_labels'],
+        stock=context['stock_data_list'][0],
+        prediction=context['predictions'].get(symbol_upper),
+        insight=context['insights'][symbol_upper],
+        techno_fundamental=context['techno_fundamental'],
+        peer_stocks=context['peer_stocks']
     )
 
 @app.route("/index_data")
