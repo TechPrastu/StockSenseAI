@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -427,7 +428,7 @@ class TestStockPriceFallback(unittest.TestCase):
         })
         with _stock_cache_lock:
             _stock_cache[key] = cached
-            _stock_cache_fetched_at[key] = 0
+            _stock_cache_fetched_at[key] = time.monotonic() - 61
 
         try:
             with patch('stock_web_app.get_stock_data', return_value=_build_empty_stock_payload('CACHEFIX')) as fetch:
