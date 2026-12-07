@@ -1635,17 +1635,11 @@ def _build_dashboard_context(symbol, selected_exchange, timeframe, theme='dark')
     predictions = {}
     insights = {}
 
-    try:
-        predictor = get_stock_predictor()
-        predictor.train(symbol_upper)
-        predictions[symbol_upper] = predictor.predict(symbol_upper)
-        insights[symbol_upper] = predictor.get_insights(symbol_upper)
-    except Exception as exc:
-        app.logger.warning('Predictor error for %s: %s', symbol_upper, exc)
+    if stock.get('data_status') == 'unavailable':
         predictions[symbol_upper] = {}
         insights[symbol_upper] = {
-            'direction': 'Data processing',
-            'direction_symbol': '⏳',
+            'direction': 'Unavailable',
+            'direction_symbol': '—',
             'confidence': None,
             'breakout_confirmation': 'Market data is unavailable.',
             'forecast': 'A forecast cannot be produced without market data.',
@@ -1738,6 +1732,7 @@ def dashboard_data():
         return jsonify(error='Unable to load dashboard data', details=str(exc)), 500
 
     symbol_upper = context['symbol']
+    stock = context['stock_data_list'][0]
     return jsonify(
         symbol=symbol_upper,
         selected_exchange=context['selected_exchange'],
@@ -1745,7 +1740,9 @@ def dashboard_data():
         exchange_fallback=context['exchange_fallback'],
         timeframe=context['timeframe'],
         timeframe_labels=context['timeframe_labels'],
-        stock=context['stock_data_list'][0],
+        stock=stock,
+        data_status=stock.get('data_status', 'unavailable'),
+        data_status_message=stock.get('data_status_message', ''),
         prediction=context['predictions'].get(symbol_upper),
         insight=context['insights'][symbol_upper],
         techno_fundamental=context['techno_fundamental'],
