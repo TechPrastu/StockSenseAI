@@ -118,7 +118,8 @@ application does not add retries for provider failures or attempt to work around
 fetches metadata modules together, requests the NSE quote once per stock refresh, and uses an
 on-demand per-stock cache rather than a continuously polling stock updater. Complete snapshots are
 cached for 60 seconds; partial, stale, and unavailable results are cached for 5 minutes to prevent
-repeated provider requests during an outage.
+repeated provider requests during an outage. Market-index snapshots refresh every 30 seconds during
+market hours and every 5 minutes outside market hours.
 
 Stock responses include `data_status` (`available`, `partial`, `stale`, or `unavailable`),
 `data_status_message`, `data_sources`, and quote freshness/source fields. A stale response retains
@@ -127,6 +128,29 @@ invented prices. `yfinance` historical requests use a 10-second timeout. The exi
 nsetools clients do not expose a compatible per-call timeout through the current integration, so
 their transport-level timeout remains a provider-library limitation. No replacement-provider
 credentials are configured or required.
+
+**Provider diagnostics:** At startup, the server logs its platform, service hostname, configured
+region/country, Python and provider-library versions, and timezone. Provider calls log elapsed time,
+empty results, exceptions, and (for NSE HTTP responses) status code, content type, and response
+size. Response bodies and credentials are not logged. These diagnostics help distinguish an empty
+provider response from a server exception, but do not by themselves reveal the country of the
+outbound IP or a provider's unpublished rate limits.
+
+Render does not document a runtime environment variable for a service's region. To include that
+information in startup logs, set `APP_DEPLOY_REGION` and optionally `APP_COUNTRY_CODE` in the
+service's Render environment, using the region shown in the Render Dashboard. Known Render regions
+are Oregon, Ohio, and Virginia (US), Frankfurt (DE), and Singapore (SG); Render has no India region.
+This is operator-provided deployment metadata, not IP geolocation. This Blueprint does not select a
+region; new Blueprint services default to Oregon, but the existing service may have been selected
+manually, so verify its location in Render. Render does not support moving an existing service to
+another region; create a new service to change regions. See
+[Render regions](https://render.com/docs/regions) and
+[Render environment variables](https://render.com/docs/environment-variables).
+
+Market-data providers can impose access, geographic, and request-frequency restrictions that vary
+by deployment IP. A provider returning HTTP 401/403/429 or non-JSON content cannot be made reliable
+by retrying or changing the server's reported country; use a provider that explicitly supports the
+deployment and usage model.
 
 **Free-tier limitations:** Render Free web services sleep after 15 minutes without traffic and can
 take about a minute to wake on the next visit. Their filesystem is temporary, so cached models and

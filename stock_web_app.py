@@ -1,19 +1,26 @@
 from flask import Flask, render_template, request, jsonify, send_from_directory
 from datetime import datetime, time, timezone, timedelta
 import copy
+import importlib.metadata
+import logging
+import platform
 import threading
 import time as time_module
 import json
 from pathlib import Path
 import os
+from urllib.parse import urlsplit
 
 app = Flask(__name__)
+app.logger.setLevel(logging.INFO)
 _nse = None
 _stock_predictor = None
 _logger = None
 _recent_searches = []  # Store recent search history
 _nse_exchange_calendar = None
 _index_cache_lock = threading.Lock()
+_index_refresh_lock = threading.Lock()
+_index_cache_updated_monotonic = None
 _index_cache = {
     'market_open': False,
     'indices': {},
@@ -26,10 +33,136 @@ _stock_cache_fetched_at = {}
 _stock_cache_refresh_locks = {}
 STOCK_CACHE_TTL_SECONDS = 60
 STOCK_FAILURE_CACHE_TTL_SECONDS = 300
+INDEX_OPEN_REFRESH_SECONDS = 30
+INDEX_CLOSED_REFRESH_SECONDS = 300
 _search_store_lock = threading.Lock()
 _search_store = None
 _exchange_symbol_cache_lock = threading.Lock()
 _exchange_symbol_cache = {}
+RENDER_REGION_COUNTRY_CODES = {
+    'oregon': 'US',
+    'ohio': 'US',
+    'virginia': 'US',
+    'frankfurt': 'DE',
+    'singapore': 'SG'
+}
+
+
+def get_runtime_diagnostics():
+    region = os.environ.get('APP_DEPLOY_REGION', '').strip().lower()
+    configured_country = os.environ.get('APP_COUNTRY_CODE', '').strip().upper()
+    country_code = (
+        configured_country
+        if len(configured_country) == 2 and configured_country.isalpha()
+        else RENDER_REGION_COUNTRY_CODES.get(region, 'unknown')
+    )
+    country_source = (
+        'configured'
+        if len(configured_country) == 2 and configured_country.isalpha()
+        else 'region_mapping' if country_code != 'unknown' else 'not_configured'
+    )
+    provider_versions = {}
+    for package in ('yfinance', 'yahooquery', 'nsetools', 'requests'):
+        try:
+            provider_versions[package] = importlib.metadata.version(package)
+        except importlib.metadata.PackageNotFoundError:
+            provider_versions[package] = 'not-installed'
+
+    return {
+        'platform': 'render' if os.environ.get('RENDER', '').lower() == 'true' else 'local',
+        'region': region or 'unknown',
+        'country_code': country_code,
+        'country_source': country_source,
+        'service': os.environ.get('RENDER_SERVICE_NAME', 'unknown'),
+        'hostname': os.environ.get('RENDER_EXTERNAL_HOSTNAME', 'unknown'),
+        'python': platform.python_version(),
+        'os': platform.system(),
+        'timezone': datetime.now().astimezone().tzname() or 'unknown',
+        'outbound_proxy_configured': any(
+            os.environ.get(key) for key in ('HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY')
+        ),
+        'provider_versions': provider_versions
+    }
+
+
+def log_runtime_diagnostics():
+    details = get_runtime_diagnostics()
+    versions = ','.join(
+        f'{package}:{version}'
+        for package, version in details['provider_versions'].items()
+    )
+    app.logger.info(
+        'runtime platform=%s service=%s hostname=%s region=%s country_code=%s '
+        'country_source=%s python=%s os=%s timezone=%s outbound_proxy_configured=%s '
+        'providers=%s',
+        details['platform'],
+        details['service'],
+        details['hostname'],
+        details['region'],
+        details['country_code'],
+        details['country_source'],
+        details['python'],
+        details['os'],
+        details['timezone'],
+        details['outbound_proxy_configured'],
+        versions
+    )
+
+
+def _install_nse_fetch_logging(nse_client):
+    provider_session = getattr(nse_client, 'session', None)
+    original_fetch = getattr(provider_session, 'fetch', None)
+    if not callable(original_fetch) or getattr(
+        provider_session,
+        '_stocksenseai_fetch_logging_installed',
+        False
+    ):
+        return
+
+    def logged_fetch(url):
+        started_at = time_module.monotonic()
+        parsed_url = urlsplit(str(url))
+        host = parsed_url.hostname or 'unknown'
+        path = parsed_url.path or '/'
+        try:
+            response = original_fetch(url)
+        except Exception as exc:
+            app.logger.warning(
+                'market_data provider=nse operation=http_fetch outcome=error host=%s path=%s '
+                'error_type=%s elapsed_ms=%d message=%s',
+                host,
+                path,
+                type(exc).__name__,
+                round((time_module.monotonic() - started_at) * 1000),
+                str(exc).replace('\n', ' ')[:160]
+            )
+            raise
+
+        status_code = getattr(response, 'status_code', 'unknown')
+        headers = getattr(response, 'headers', {}) or {}
+        content_type = headers.get('Content-Type', 'unknown')
+        content = getattr(response, 'content', b'')
+        response_bytes = len(content) if isinstance(content, (bytes, str)) else 'unknown'
+        outcome = 'error' if isinstance(status_code, int) and status_code >= 400 else 'response'
+        log_method = app.logger.warning if outcome == 'error' else app.logger.info
+        log_method(
+            'market_data provider=nse operation=http_fetch outcome=%s host=%s path=%s '
+            'http_status=%s content_type=%s response_bytes=%s elapsed_ms=%d',
+            outcome,
+            host,
+            path,
+            status_code,
+            str(content_type).replace('\n', ' ')[:80],
+            response_bytes,
+            round((time_module.monotonic() - started_at) * 1000)
+        )
+        return response
+
+    provider_session.fetch = logged_fetch
+    provider_session._stocksenseai_fetch_logging_installed = True
+
+
+log_runtime_diagnostics()
 
 TOP_SEARCHED_FILE = Path(__file__).resolve().parent / 'data' / 'top_searched_stocks.json'
 FRONTEND_DIST = Path(__file__).resolve().parent / 'frontend' / 'dist'
@@ -78,6 +211,7 @@ def get_nse():
     if _nse is None:
         from nsetools import Nse
         _nse = Nse()
+        _install_nse_fetch_logging(_nse)
     return _nse
 
 def get_stock_predictor():
@@ -826,23 +960,41 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
         )
 
     nse_data = {}
+    nse_started_at = time_module.monotonic()
     try:
         quote_data = get_nse().get_quote(symbol.lower())
         if isinstance(quote_data, dict):
             nse_data = quote_data
             if not any(nse_data.values()):
-                app.logger.warning('NSE quote returned no fields for %s', symbol)
+                app.logger.warning(
+                    'market_data provider=nse operation=quote symbol=%s outcome=empty '
+                    'elapsed_ms=%d',
+                    symbol,
+                    round((time_module.monotonic() - nse_started_at) * 1000)
+                )
+            else:
+                app.logger.info(
+                    'market_data provider=nse operation=quote symbol=%s outcome=success '
+                    'fields=%d elapsed_ms=%d',
+                    symbol,
+                    len(nse_data),
+                    round((time_module.monotonic() - nse_started_at) * 1000)
+                )
         else:
             app.logger.warning(
-                'NSE quote returned %s for %s instead of an object',
+                'market_data provider=nse operation=quote symbol=%s outcome=invalid '
+                'response_type=%s elapsed_ms=%d',
+                symbol,
                 type(quote_data).__name__,
-                symbol
+                round((time_module.monotonic() - nse_started_at) * 1000)
             )
     except Exception as exc:
         app.logger.warning(
-            'NSE quote lookup failed for %s (%s): %s',
+            'market_data provider=nse operation=quote symbol=%s outcome=error '
+            'error_type=%s elapsed_ms=%d message=%s',
             symbol,
             type(exc).__name__,
+            round((time_module.monotonic() - nse_started_at) * 1000),
             str(exc).replace('\n', ' ')[:200]
         )
 
@@ -861,6 +1013,8 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
         yf_symbol = symbol.upper() + suffix
         ticker = yf.Ticker(yf_symbol)
 
+        history_started_at = time_module.monotonic()
+        history_error = None
         try:
             if period == '1d':
                 hist = _run_yf_call(
@@ -888,9 +1042,21 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
                 ).reset_index()
                 hist['Date'] = pd.to_datetime(hist['Date']).dt.strftime('%Y-%m-%d')
         except Exception as exc:
+            history_error = exc
             _record_yahoo_failure('yfinance history', yf_symbol, exc)
             hist = pd.DataFrame(columns=['Date', 'Close', 'Volume'])
 
+        history_outcome = (
+            'error' if history_error else 'empty' if hist.empty else 'success'
+        )
+        app.logger.info(
+            'market_data provider=yfinance operation=history ticker=%s outcome=%s '
+            'rows=%d elapsed_ms=%d',
+            yf_symbol,
+            history_outcome,
+            len(hist.index),
+            round((time_module.monotonic() - history_started_at) * 1000)
+        )
         if hist.empty:
             app.logger.warning('yfinance history returned no rows for %s', yf_symbol)
         if 'Close' not in hist.columns:
@@ -900,6 +1066,8 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
 
         hist_data = hist[['Date', 'Close', 'Volume']].to_dict(orient='records')
 
+        info_started_at = time_module.monotonic()
+        info_error = None
         try:
             if yahoo_provider_failed:
                 info = {}
@@ -907,11 +1075,24 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
                 raw_info = _run_yf_call(lambda: ticker.info)
                 info = raw_info if isinstance(raw_info, dict) else {}
         except Exception as exc:
+            info_error = exc
             info = {}
             _record_yahoo_failure('yfinance info', yf_symbol, exc)
         else:
             if not info:
                 app.logger.warning('yfinance info returned no fields for %s', yf_symbol)
+        info_outcome = (
+            'skipped' if yahoo_provider_failed and info_error is None
+            else 'error' if info_error else 'empty' if not info else 'success'
+        )
+        app.logger.info(
+            'market_data provider=yfinance operation=info ticker=%s outcome=%s '
+            'fields=%d elapsed_ms=%d',
+            yf_symbol,
+            info_outcome,
+            len(info),
+            round((time_module.monotonic() - info_started_at) * 1000)
+        )
 
         def _safe_yq_section(section):
             if isinstance(section, dict):
@@ -921,6 +1102,7 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
         yq_modules = {}
         yq_errors = []
         raw_modules = {}
+        yahooquery_started_at = time_module.monotonic()
         if yahoo_provider_failed:
             yq_errors.append('skipped after an authorization, rate-limit, or timeout error')
         else:
@@ -964,6 +1146,21 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
                 ','.join(yq_empty_sections) or 'none',
                 '; '.join(yq_errors) or 'none'
             )
+        yahooquery_outcome = (
+            'skipped' if yahoo_provider_failed
+            else 'empty' if len(yq_empty_sections) == 5
+            else 'partial' if yq_empty_sections or yq_errors
+            else 'success'
+        )
+        app.logger.info(
+            'market_data provider=yahooquery operation=metadata ticker=%s outcome=%s '
+            'sections=%d empty_sections=%d elapsed_ms=%d',
+            yf_symbol,
+            yahooquery_outcome,
+            5 - len(yq_empty_sections),
+            len(yq_empty_sections),
+            round((time_module.monotonic() - yahooquery_started_at) * 1000)
+        )
         if raw_modules.get('error'):
             _record_yahoo_failure(
                 'yahooquery metadata',
@@ -1202,6 +1399,21 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
 
     result_payload['stock_profile']['exchange'] = actual_exchange_source or preferred_exchange
     result_payload['exchange_source'] = actual_exchange_source or preferred_exchange
+    app.logger.info(
+        'market_data summary symbol=%s preferred_exchange=%s selected_exchange=%s '
+        'data_status=%s quote_status=%s quote_source=%s history_rows=%d sources=%s',
+        symbol,
+        preferred_exchange,
+        actual_exchange_source or preferred_exchange,
+        result_payload.get('data_status', 'unavailable'),
+        result_payload.get('quote_status', 'unavailable'),
+        (result_payload.get('quote_source') or 'none').replace(' ', '_'),
+        len(result_payload.get('hist_json') or []),
+        '|'.join(
+            source.replace(' ', '_')
+            for source in (result_payload.get('data_sources') or [])
+        ) or 'none'
+    )
     return {
         'symbol': symbol.upper(),
         'yfinance_fields': result_payload.get('yfinance_fields', {}),
@@ -1309,48 +1521,63 @@ def _current_ist_time_str():
 
 
 def _refresh_index_cache_once():
-    market_open = is_indian_market_open()
-    fresh_indices = fetch_index_quote_data()
+    global _index_cache_updated_monotonic
+    with _index_refresh_lock:
+        market_open = is_indian_market_open()
+        with _index_cache_lock:
+            previous_indices = _index_cache.get('indices', {})
+            previous_payload = dict(_index_cache)
+            updated_at = _index_cache_updated_monotonic
 
-    with _index_cache_lock:
-        previous_indices = _index_cache.get('indices', {})
-
-    indices = {}
-    now_ist = _current_ist_time_str()
-    for index_id, index_info in fresh_indices.items():
-        previous = previous_indices.get(index_id, {})
-        prev_signature = (
-            previous.get('last'),
-            previous.get('change'),
-            previous.get('percent')
+        refresh_interval = (
+            INDEX_OPEN_REFRESH_SECONDS if market_open
+            else INDEX_CLOSED_REFRESH_SECONDS
         )
-        curr_signature = (
-            index_info.get('last'),
-            index_info.get('change'),
-            index_info.get('percent')
-        )
+        if (
+            previous_indices
+            and updated_at is not None
+            and time_module.monotonic() - updated_at < refresh_interval
+        ):
+            return previous_payload
 
-        api_time = index_info.get('api_time')
-        prev_updated_at = previous.get('updated_at')
+        fresh_indices = fetch_index_quote_data()
+        indices = {}
+        now_ist = _current_ist_time_str()
+        for index_id, index_info in fresh_indices.items():
+            previous = previous_indices.get(index_id, {})
+            prev_signature = (
+                previous.get('last'),
+                previous.get('change'),
+                previous.get('percent')
+            )
+            curr_signature = (
+                index_info.get('last'),
+                index_info.get('change'),
+                index_info.get('percent')
+            )
 
-        if curr_signature != prev_signature:
-            updated_at = api_time or now_ist
-        else:
-            updated_at = prev_updated_at or api_time or '--'
+            api_time = index_info.get('api_time')
+            prev_updated_at = previous.get('updated_at')
 
-        merged = dict(index_info)
-        merged['updated_at'] = updated_at
-        merged.pop('api_time', None)
-        indices[index_id] = merged
+            if curr_signature != prev_signature:
+                updated_at = api_time or now_ist
+            else:
+                updated_at = prev_updated_at or api_time or '--'
 
-    payload = {
-        'market_open': market_open,
-        'indices': indices,
-        'server_time': _current_ist_time_str()
-    }
-    with _index_cache_lock:
-        _index_cache.update(payload)
-    return payload
+            merged = dict(index_info)
+            merged['updated_at'] = updated_at
+            merged.pop('api_time', None)
+            indices[index_id] = merged
+
+        payload = {
+            'market_open': market_open,
+            'indices': indices,
+            'server_time': _current_ist_time_str()
+        }
+        with _index_cache_lock:
+            _index_cache.update(payload)
+            _index_cache_updated_monotonic = time_module.monotonic()
+        return payload
 
 
 def _index_updater_loop():
@@ -1358,9 +1585,18 @@ def _index_updater_loop():
     while True:
         try:
             payload = _refresh_index_cache_once()
-            sleep_seconds = 1 if payload.get('market_open') else 30
-        except Exception:
-            sleep_seconds = 5
+            sleep_seconds = (
+                INDEX_OPEN_REFRESH_SECONDS if payload.get('market_open')
+                else INDEX_CLOSED_REFRESH_SECONDS
+            )
+        except Exception as exc:
+            app.logger.warning(
+                'market_data provider=index_cache operation=refresh outcome=error '
+                'error_type=%s message=%s',
+                type(exc).__name__,
+                str(exc).replace('\n', ' ')[:200]
+            )
+            sleep_seconds = INDEX_CLOSED_REFRESH_SECONDS
         time_module.sleep(sleep_seconds)
 
 
@@ -1456,42 +1692,78 @@ def _fetch_sensex_quote():
         'variation': None,
         'marketTime': None
     }
+    yahoo_provider_failed = False
 
     try:
         fast_info = getattr(ticker, 'fast_info', {}) or {}
         quote['last'] = _safe_float(fast_info.get('lastPrice') or fast_info.get('last_price'))
         quote['previousClose'] = _safe_float(fast_info.get('previousClose') or fast_info.get('previous_close'))
-    except Exception:
-        pass
+    except Exception as exc:
+        yahoo_provider_failed = True
+        app.logger.warning(
+            'market_data provider=yfinance operation=index_fast_info ticker=^BSESN '
+            'outcome=error error_type=%s message=%s',
+            type(exc).__name__,
+            str(exc).replace('\n', ' ')[:160]
+        )
 
     try:
-        if quote['last'] is None:
-            intraday = _run_yf_call(ticker.history, period='1d', interval='1m')
+        if not yahoo_provider_failed and quote['last'] is None:
+            intraday = _run_yf_call(
+                ticker.history,
+                period='1d',
+                interval='1m',
+                timeout=10,
+                raise_errors=True
+            )
             if intraday is not None and not intraday.empty and 'Close' in intraday:
                 last_close = intraday['Close'].dropna()
                 if not last_close.empty:
                     quote['last'] = _safe_float(last_close.iloc[-1])
 
-        if quote['previousClose'] is None:
-            daily = _run_yf_call(ticker.history, period='5d', interval='1d')
+        if not yahoo_provider_failed and quote['previousClose'] is None:
+            daily = _run_yf_call(
+                ticker.history,
+                period='5d',
+                interval='1d',
+                timeout=10,
+                raise_errors=True
+            )
             if daily is not None and not daily.empty and 'Close' in daily:
                 daily_close = daily['Close'].dropna()
                 if len(daily_close) >= 2:
                     quote['previousClose'] = _safe_float(daily_close.iloc[-2])
                 elif len(daily_close) == 1:
                     quote['previousClose'] = _safe_float(daily_close.iloc[-1])
-    except Exception:
-        pass
+    except Exception as exc:
+        yahoo_provider_failed = True
+        app.logger.warning(
+            'market_data provider=yfinance operation=index_history ticker=^BSESN '
+            'outcome=error error_type=%s message=%s',
+            type(exc).__name__,
+            str(exc).replace('\n', ' ')[:160]
+        )
 
     try:
-        if quote['last'] is None or quote['previousClose'] is None:
+        if yahoo_provider_failed:
+            app.logger.info(
+                'market_data provider=yfinance operation=index_info ticker=^BSESN '
+                'outcome=skipped reason=previous_provider_error'
+            )
+        elif quote['last'] is None or quote['previousClose'] is None:
             info = _run_yf_call(lambda: ticker.info) or {}
             quote['last'] = quote['last'] or _safe_float(info.get('regularMarketPrice'))
             quote['previousClose'] = quote['previousClose'] or _safe_float(info.get('regularMarketPreviousClose'))
             quote['percentChange'] = _safe_float(info.get('regularMarketChangePercent'))
             quote['marketTime'] = _safe_float(info.get('regularMarketTime'))
-    except Exception:
-        pass
+    except Exception as exc:
+        yahoo_provider_failed = True
+        app.logger.warning(
+            'market_data provider=yfinance operation=index_info ticker=^BSESN '
+            'outcome=error error_type=%s message=%s',
+            type(exc).__name__,
+            str(exc).replace('\n', ' ')[:160]
+        )
 
     if quote['last'] is not None and quote['previousClose'] is not None:
         quote['variation'] = round(quote['last'] - quote['previousClose'], 2)
@@ -1513,15 +1785,31 @@ def fetch_index_quote_data():
 
     for index_id, api_name in index_map.items():
         quote = {}
+        started_at = time_module.monotonic()
         if index_id == 'sensex':
             try:
                 quote = _fetch_sensex_quote()
-            except Exception:
+            except Exception as exc:
+                app.logger.warning(
+                    'market_data provider=yfinance operation=index_quote index=%s '
+                    'outcome=error error_type=%s message=%s',
+                    index_id,
+                    type(exc).__name__,
+                    str(exc).replace('\n', ' ')[:160]
+                )
                 quote = {}
         else:
             try:
                 quote = get_nse().get_index_quote(api_name) or {}
-            except Exception:
+            except Exception as exc:
+                app.logger.warning(
+                    'market_data provider=nse operation=index_quote index=%s '
+                    'outcome=error error_type=%s elapsed_ms=%d message=%s',
+                    index_id,
+                    type(exc).__name__,
+                    round((time_module.monotonic() - started_at) * 1000),
+                    str(exc).replace('\n', ' ')[:160]
+                )
                 quote = {}
 
         last = _safe_float(quote.get('last') or quote.get('current_price') or quote.get('previousClose'))
@@ -1533,6 +1821,19 @@ def fetch_index_quote_data():
             variation = round(last - previous, 2)
         if percent is None and last is not None and previous is not None and previous != 0:
             percent = round((last - previous) / previous * 100, 2)
+
+        outcome = 'success' if last is not None else 'empty'
+        log_method = app.logger.info if outcome == 'success' else app.logger.warning
+        log_method(
+            'market_data provider=%s operation=index_quote index=%s outcome=%s '
+            'has_previous=%s has_change=%s elapsed_ms=%d',
+            'yfinance' if index_id == 'sensex' else 'nse',
+            index_id,
+            outcome,
+            previous is not None,
+            variation is not None,
+            round((time_module.monotonic() - started_at) * 1000)
+        )
 
         quote_time = _format_ist_time_from_epoch(
             quote.get('marketTime')
