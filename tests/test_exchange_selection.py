@@ -1,6 +1,8 @@
+import json
 import os
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -18,6 +20,13 @@ from stock_web_app import (
     get_trending_stocks,
     _canonical_company_name,
     _run_yf_call,
+    _build_empty_stock_payload,
+    _build_dashboard_context,
+    _stock_cache,
+    _stock_cache_fetched_at,
+    _stock_cache_lock,
+    _stock_cache_key,
+    get_stock_payload_snapshot,
 )
 
 
@@ -293,6 +302,267 @@ class TestStockPriceFallback(unittest.TestCase):
         self.assertTrue(any('yfinance info returned no fields for TCS.NS' in message for message in log_output.output))
         self.assertTrue(any('Yahooquery metadata for TCS.NS' in message for message in log_output.output))
         self.assertTrue(any('NSE quote returned no fields for TCS' in message for message in log_output.output))
+        self.assertEqual(result['data_status'], 'partial')
+        self.assertEqual(result['quote_status'], 'historical')
+
+    @patch('stock_web_app.get_nse')
+    @patch('yahooquery.Ticker')
+    @patch('yfinance.Ticker')
+    def test_reads_bundled_yahooquery_modules(self, mock_yfinance_ticker, mock_yahooquery_ticker, mock_get_nse):
+        import pandas as pd
+
+        history = pd.DataFrame(
+            {'Close': [100.0, 101.0], 'Volume': [100, 200]},
+            index=pd.to_datetime(['2026-12-03', '2026-12-04'])
+        )
+        history.index.name = 'Date'
+        mock_yfinance_ticker.return_value.history.return_value = history
+        mock_yfinance_ticker.return_value.info = {}
+        mock_yahooquery_ticker.return_value.get_modules.return_value = {
+            'IREDA.NS': {
+                'summaryProfile': {
+                    'sectorDisp': 'Financial Services',
+                    'industryDisp': 'Finance',
+                    'longBusinessSummary': 'Indian renewable energy lender.'
+                },
+                'summaryDetail': {'trailingPE': 20.0},
+                'financialData': {'returnOnEquity': 0.12},
+                'price': {
+                    'regularMarketPrice': 102.0,
+                    'regularMarketPreviousClose': 101.0
+                },
+                'quoteType': {'longName': 'IREDA Limited'}
+            }
+        }
+        mock_get_nse.return_value.get_quote.return_value = {}
+
+        result = get_stock_data('IREDA', preferred_exchange='NSE')
+
+        self.assertEqual(result['data_status'], 'available')
+        self.assertEqual(result['quote_status'], 'provider')
+        self.assertEqual(result['current_price'], 102.0)
+        self.assertEqual(result['stock_profile']['company_name'], 'IREDA Limited')
+        self.assertEqual(result['company_essentials']['roe'], '12.00 %')
+        mock_yahooquery_ticker.return_value.get_modules.assert_called_once()
+
+    def test_provider_errors_and_malformed_nse_response_return_unavailable(self):
+        provider_errors = (
+            TimeoutError('request timed out'),
+            RuntimeError('HTTP 429 Too Many Requests'),
+            RuntimeError('HTTP 401 Invalid Crumb')
+        )
+        for provider_error in provider_errors:
+            with self.subTest(error=str(provider_error)):
+                with patch('stock_web_app.get_exchange_candidates', return_value=['NSE', 'BSE']), \
+                     patch('stock_web_app.get_nse') as mock_get_nse, \
+                     patch('yahooquery.Ticker') as mock_yahooquery_ticker, \
+                     patch('yfinance.Ticker') as mock_yfinance_ticker:
+                    mock_yfinance_ticker.return_value.history.side_effect = provider_error
+                    mock_yfinance_ticker.return_value.info = {}
+                    mock_get_nse.return_value.get_quote.side_effect = json.JSONDecodeError(
+                        'No JSON object could be decoded',
+                        '',
+                        0
+                    )
+
+                    with self.assertLogs(app.logger, level='WARNING') as log_output:
+                        result = get_stock_data('IREDA')
+
+                self.assertEqual(result['data_status'], 'unavailable')
+                self.assertEqual(result['quote_status'], 'unavailable')
+                self.assertIsNone(result['current_price'])
+                self.assertEqual(result['hist_json'], [])
+                self.assertEqual(mock_yfinance_ticker.return_value.history.call_count, 1)
+                self.assertEqual(mock_yahooquery_ticker.return_value.get_modules.call_count, 0)
+                self.assertEqual(mock_yfinance_ticker.call_count, 1)
+                self.assertEqual(mock_yahooquery_ticker.call_count, 0)
+                self.assertEqual(mock_get_nse.return_value.get_quote.call_count, 1)
+                self.assertTrue(any(str(provider_error) in message for message in log_output.output))
+                self.assertTrue(any('JSONDecodeError' in message for message in log_output.output))
+
+    def test_yahooquery_rate_limit_does_not_retry_other_exchange(self):
+        import pandas as pd
+
+        history = pd.DataFrame(
+            columns=['Close', 'Volume'],
+            index=pd.DatetimeIndex([], name='Date')
+        )
+        with patch('stock_web_app.get_exchange_candidates', return_value=['NSE', 'BSE']), \
+             patch('stock_web_app.get_nse') as mock_get_nse, \
+             patch('yahooquery.Ticker') as mock_yahooquery_ticker, \
+             patch('yfinance.Ticker') as mock_yfinance_ticker:
+            mock_yfinance_ticker.return_value.history.return_value = history
+            mock_yfinance_ticker.return_value.info = {}
+            mock_yahooquery_ticker.return_value.get_modules.side_effect = RuntimeError(
+                'HTTP 429 Too Many Requests'
+            )
+            mock_get_nse.return_value.get_quote.return_value = {}
+
+            with self.assertLogs(app.logger, level='WARNING') as log_output:
+                result = get_stock_data('IREDA')
+
+        self.assertEqual(result['data_status'], 'unavailable')
+        self.assertEqual(mock_yfinance_ticker.call_count, 1)
+        self.assertEqual(mock_yahooquery_ticker.call_count, 1)
+        self.assertEqual(mock_get_nse.return_value.get_quote.call_count, 1)
+        self.assertTrue(any('HTTP 429 Too Many Requests' in message for message in log_output.output))
+
+    def test_failed_refresh_preserves_cached_price_and_is_throttled(self):
+        key = _stock_cache_key('CACHEFIX', '1y')
+        with _stock_cache_lock:
+            previous_cache = _stock_cache.pop(key, None)
+            previous_fetched_at = _stock_cache_fetched_at.pop(key, None)
+
+        cached = _build_empty_stock_payload('CACHEFIX')
+        cached.update({
+            'data_status': 'available',
+            'data_status_message': 'Provider data available.',
+            'current_price': 125.5,
+            'quote_status': 'provider',
+            'hist_json': [{'Date': '2026-01-01', 'Close': 125.5, 'Volume': 100}],
+            'value_updated_at': '2026-01-01',
+            'stock_profile': {
+                **cached['stock_profile'],
+                'company_name': 'Cache Test Ltd'
+            }
+        })
+        with _stock_cache_lock:
+            _stock_cache[key] = cached
+            _stock_cache_fetched_at[key] = time.monotonic() - 61
+
+        try:
+            with patch('stock_web_app.get_stock_data', return_value=_build_empty_stock_payload('CACHEFIX')) as fetch:
+                first = get_stock_payload_snapshot('CACHEFIX')
+                second = get_stock_payload_snapshot('CACHEFIX')
+
+            self.assertEqual(fetch.call_count, 1)
+            self.assertEqual(first['data_status'], 'stale')
+            self.assertEqual(second['data_status'], 'stale')
+            self.assertEqual(first['current_price'], 125.5)
+            self.assertEqual(second['current_price'], 125.5)
+            self.assertEqual(first['quote_status'], 'provider')
+            self.assertIn('cached values', first['data_status_message'])
+        finally:
+            with _stock_cache_lock:
+                _stock_cache.pop(key, None)
+                _stock_cache_fetched_at.pop(key, None)
+                if previous_cache is not None:
+                    _stock_cache[key] = previous_cache
+                if previous_fetched_at is not None:
+                    _stock_cache_fetched_at[key] = previous_fetched_at
+
+    def test_concurrent_snapshot_requests_share_one_refresh(self):
+        key = _stock_cache_key('SINGLEFLIGHT', '1y')
+        with _stock_cache_lock:
+            previous_cache = _stock_cache.pop(key, None)
+            previous_fetched_at = _stock_cache_fetched_at.pop(key, None)
+        fetch_started = threading.Event()
+        second_started = threading.Event()
+        release_fetch = threading.Event()
+        fetch_calls = []
+        results = []
+
+        def delayed_fetch(symbol, period, preferred_exchange):
+            fetch_calls.append((symbol, period, preferred_exchange))
+            fetch_started.set()
+            if not release_fetch.wait(timeout=5):
+                raise TimeoutError('Timed out waiting to release mocked fetch')
+            payload = _build_empty_stock_payload(symbol)
+            payload.update({
+                'data_status': 'partial',
+                'current_price': 10.0,
+                'quote_status': 'historical',
+                'hist_json': [{'Date': '2026-01-01', 'Close': 10.0, 'Volume': 1}]
+            })
+            return payload
+
+        def request_snapshot(is_second=False):
+            if is_second:
+                second_started.set()
+            results.append(get_stock_payload_snapshot('SINGLEFLIGHT'))
+
+        first = threading.Thread(target=request_snapshot)
+        second = threading.Thread(target=request_snapshot, kwargs={'is_second': True})
+        try:
+            with patch('stock_web_app.get_stock_data', side_effect=delayed_fetch):
+                first.start()
+                self.assertTrue(fetch_started.wait(timeout=5))
+                second.start()
+                self.assertTrue(second_started.wait(timeout=5))
+                release_fetch.set()
+                first.join(timeout=5)
+                second.join(timeout=5)
+
+            self.assertFalse(first.is_alive())
+            self.assertFalse(second.is_alive())
+            self.assertEqual(len(fetch_calls), 1)
+            self.assertEqual(len(results), 2)
+            self.assertEqual([result['current_price'] for result in results], [10.0, 10.0])
+        finally:
+            release_fetch.set()
+            first.join(timeout=5)
+            second.join(timeout=5)
+            with _stock_cache_lock:
+                _stock_cache.pop(key, None)
+                _stock_cache_fetched_at.pop(key, None)
+                if previous_cache is not None:
+                    _stock_cache[key] = previous_cache
+                if previous_fetched_at is not None:
+                    _stock_cache_fetched_at[key] = previous_fetched_at
+
+
+class TestUnavailableDashboardData(unittest.TestCase):
+    def test_dashboard_skips_predictions_without_market_data(self):
+        stock = _build_empty_stock_payload('IREDA')
+        with patch('stock_web_app.add_recent_search'), \
+             patch('stock_web_app.get_stock_payload_snapshot', return_value=stock), \
+             patch('stock_web_app.get_trending_stocks', return_value=[]), \
+             patch('stock_web_app.get_stock_predictor') as predictor:
+            context = _build_dashboard_context('IREDA', 'NSE', 'swing')
+
+        predictor.assert_not_called()
+        self.assertEqual(context['insights']['IREDA']['direction'], 'Unavailable')
+        self.assertEqual(context['predictions']['IREDA'], {})
+        self.assertEqual(context['techno_fundamental']['decision'], 'DATA UNAVAILABLE')
+        self.assertIsNone(context['techno_fundamental']['target1'])
+
+    def test_dashboard_api_exposes_provider_unavailable_status(self):
+        app.config['TESTING'] = True
+        stock = _build_empty_stock_payload('IREDA')
+        context = {
+            'symbol': 'IREDA',
+            'selected_exchange': 'NSE',
+            'requested_exchange': 'NSE',
+            'exchange_fallback': False,
+            'timeframe': 'swing',
+            'timeframe_labels': {'swing': 'Swing trade (2–8 weeks)'},
+            'stock_data_list': [stock],
+            'predictions': {'IREDA': {}},
+            'insights': {'IREDA': {'direction': 'Unavailable'}},
+            'techno_fundamental': {},
+            'peer_stocks': []
+        }
+
+        with patch('stock_web_app._build_dashboard_context', return_value=context):
+            response = app.test_client().get('/api/dashboard?symbol=IREDA')
+
+        payload = response.get_json()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload['data_status'], 'unavailable')
+        self.assertEqual(payload['stock']['data_status'], 'unavailable')
+        self.assertIn('No price', payload['data_status_message'])
+
+    def test_stock_data_endpoint_keeps_unavailable_status_in_success_shape(self):
+        app.config['TESTING'] = True
+        stock = _build_empty_stock_payload('IREDA')
+
+        with patch('stock_web_app.get_stock_payload_snapshot', return_value=stock):
+            response = app.test_client().get('/stock_data?symbol=IREDA')
+
+        payload = response.get_json()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload['data_status'], 'unavailable')
+        self.assertIsNone(payload['error'])
 
 
 if __name__ == '__main__':
