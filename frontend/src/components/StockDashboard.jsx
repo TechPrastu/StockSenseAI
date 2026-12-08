@@ -80,7 +80,7 @@ function TopSearchedTable({ stocks = [] }) {
                     <td>
                       <a
                         className="table-symbol"
-                        href={`/dashboard?${new URLSearchParams({ symbol: stock.symbol, exchange: 'NSE' }).toString()}`}
+                        href={`/company?${new URLSearchParams({ symbol: stock.symbol, exchange: 'NSE' }).toString()}`}
                       >
                         {stock.symbol}
                       </a>
@@ -208,6 +208,9 @@ export default function StockDashboard({ theme, onToggleTheme }) {
           <div className="dashboard-title">
             <span className="eyebrow">Stock analysis</span>
             <h1>Research workspace</h1>
+            <a className="company-research-link" href={`/company?${new URLSearchParams({ symbol, exchange }).toString()}`}>
+              Open company research <span aria-hidden="true">→</span>
+            </a>
           </div>
           <StockSearch
             compact
@@ -311,6 +314,9 @@ export default function StockDashboard({ theme, onToggleTheme }) {
               initialData={stock.hist_json || []}
               theme={theme}
               onPeriodChange={setActivePeriod}
+              initialDataStatus={stock.data_status}
+              initialDataMessage={stock.data_status_message}
+              initialDataSources={stock.data_sources || []}
             />
             <InsightCards insight={dashboard?.insight} />
           </div>

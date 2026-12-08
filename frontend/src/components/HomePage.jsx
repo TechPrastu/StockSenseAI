@@ -11,7 +11,7 @@ function TrendCard({ stock, exchange }) {
   const params = new URLSearchParams({ symbol: stock.symbol, exchange });
 
   return (
-    <a className="trend-card" href={`/dashboard?${params.toString()}`}>
+    <a className="trend-card" href={`/company?${params.toString()}`}>
       <div className="trend-card-heading">
         <span className="trend-symbol">{stock.symbol}</span>
         <span className="sector-chip">{stock.sector || 'N/A'}</span>
@@ -103,6 +103,7 @@ export default function HomePage({ theme, onToggleTheme }) {
               exchange={exchange}
               onExchangeChange={setExchange}
               showPreview
+              action="/company"
             />
             <div className="hero-footnote"><span aria-hidden="true">⌁</span> Search a ticker to open its full stock analysis.</div>
           </div>

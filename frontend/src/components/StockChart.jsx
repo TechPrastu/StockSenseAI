@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
   AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
+  Line,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -12,7 +13,21 @@ import {
 } from 'recharts';
 import { finiteNumber, formatPrice, getJson } from '../api.js';
 
-const PERIODS = ['1d', '1w', '1m', '3m', '6m', '1y', '3y', '5y'];
+const PERIODS = ['1d', '1w', '1m', '3m', '6m', 'ytd', '1y', '3y', '5y', 'max'];
+const PERIOD_LABELS = {
+  '1d': '1D',
+  '1w': '1W',
+  '1m': '1M',
+  '3m': '3M',
+  '6m': '6M',
+  ytd: 'YTD',
+  '1y': '1Y',
+  '3y': '3Y',
+  '5y': '5Y',
+  max: 'Max',
+};
+const MOVING_AVERAGES = [50, 100, 200];
+const EMPTY_SOURCES = [];
 
 function calculateReturn(rows, period) {
   const valid = rows.filter((row) => finiteNumber(row.Close) !== null);
@@ -21,7 +36,7 @@ function calculateReturn(rows, period) {
   const end = Number(valid[valid.length - 1].Close);
   if (start <= 0) return null;
 
-  if (['1y', '3y', '5y'].includes(period)) {
+  if (['1y', '3y', '5y', 'max'].includes(period)) {
     const elapsedYears = (
       new Date(valid[valid.length - 1].Date).getTime() - new Date(valid[0].Date).getTime()
     ) / (365.25 * 24 * 60 * 60 * 1000);
@@ -52,21 +67,59 @@ function ChartTooltip({ active, payload, label, chartType, period }) {
   );
 }
 
-export default function StockChart({ symbol, exchange, initialData = [], theme, onPeriodChange }) {
+export default function StockChart({
+  symbol,
+  exchange,
+  initialData = [],
+  theme,
+  onPeriodChange,
+  initialDataStatus = 'unknown',
+  initialDataMessage = '',
+  initialDataSources = EMPTY_SOURCES,
+}) {
   const [period, setPeriod] = useState('1y');
   const [chartType, setChartType] = useState('price');
   const [chartData, setChartData] = useState(initialData);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [movingAverages, setMovingAverages] = useState({});
+  const [chartStatus, setChartStatus] = useState(initialDataStatus);
+  const [chartStatusMessage, setChartStatusMessage] = useState(initialDataMessage);
+  const [chartSources, setChartSources] = useState(initialDataSources);
+  const chartRequest = useRef(null);
   const color = theme === 'dark' ? '#60a5fa' : '#2563eb';
   const chartReturn = useMemo(() => calculateReturn(chartData, period), [chartData, period]);
   const isPositive = chartReturn == null || chartReturn >= 0;
+  const chartRows = useMemo(() => chartData.map((row, index, rows) => {
+    const result = { ...row };
+    MOVING_AVERAGES.forEach((windowSize) => {
+      if (index + 1 < windowSize) {
+        result[`MA${windowSize}`] = null;
+        return;
+      }
+      const closes = rows.slice(index - windowSize + 1, index + 1)
+        .map((item) => finiteNumber(item.Close))
+        .filter((value) => value !== null);
+      result[`MA${windowSize}`] = closes.length === windowSize
+        ? closes.reduce((total, value) => total + value, 0) / windowSize
+        : null;
+    });
+    return result;
+  }), [chartData]);
 
   useEffect(() => {
     setChartData(initialData);
-  }, [initialData]);
+    setChartStatus(initialDataStatus);
+    setChartStatusMessage(initialDataMessage);
+    setChartSources(initialDataSources);
+  }, [initialData, initialDataMessage, initialDataSources, initialDataStatus]);
+
+  useEffect(() => () => chartRequest.current?.abort(), []);
 
   async function selectPeriod(nextPeriod) {
+    chartRequest.current?.abort();
+    const controller = new AbortController();
+    chartRequest.current = controller;
     setPeriod(nextPeriod);
     onPeriodChange?.(nextPeriod);
     setLoading(true);
@@ -74,16 +127,22 @@ export default function StockChart({ symbol, exchange, initialData = [], theme, 
     try {
       const data = await getJson('/chart_data', {
         params: { symbol, period: nextPeriod, exchange },
+        signal: controller.signal,
       });
       setChartData(Array.isArray(data.hist_json) ? data.hist_json : []);
+      setChartStatus(data.data_status || 'unknown');
+      setChartStatusMessage(data.data_status_message || '');
+      setChartSources(Array.isArray(data.data_sources) ? data.data_sources : []);
     } catch (requestError) {
-      setError(requestError.message || 'Unable to load chart data.');
+      if (requestError.name !== 'AbortError') {
+        setError(requestError.message || 'Unable to load chart data.');
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }
 
-  const data = chartData.filter((row) => row && row.Date);
+  const data = chartRows.filter((row) => row && row.Date);
 
   return (
     <section className="panel chart-panel" aria-labelledby="chart-title">
@@ -98,6 +157,30 @@ export default function StockChart({ symbol, exchange, initialData = [], theme, 
           <strong>{chartReturn == null ? 'N/A' : `${chartReturn >= 0 ? '+' : ''}${chartReturn.toFixed(1)}%`}</strong>
         </div>
       </div>
+      {chartType === 'price' && period !== '1d' && (
+        <div className="moving-average-controls" role="group" aria-label="Moving average indicators">
+          <span>Moving averages</span>
+          {MOVING_AVERAGES.map((windowSize) => (
+            <label key={windowSize}>
+              <input
+                type="checkbox"
+                checked={Boolean(movingAverages[windowSize])}
+                onChange={(event) => setMovingAverages((current) => ({
+                  ...current,
+                  [windowSize]: event.target.checked,
+                }))}
+              />
+              {windowSize}D
+            </label>
+          ))}
+        </div>
+      )}
+      {['partial', 'stale', 'unavailable'].includes(chartStatus) && (
+        <div className="chart-data-status" role="status">
+          {chartStatusMessage || `Chart data is ${chartStatus}.`}
+          {chartSources.length > 0 && <span> Source: {chartSources.join(', ')}.</span>}
+        </div>
+      )}
 
       <div className="chart-controls">
         <div className="segmented-control period-control" role="group" aria-label="Chart time period">
@@ -109,7 +192,7 @@ export default function StockChart({ symbol, exchange, initialData = [], theme, 
               aria-pressed={period === item}
               onClick={() => selectPeriod(item)}
             >
-              {item}
+              {PERIOD_LABELS[item]}
             </button>
           ))}
         </div>
@@ -171,6 +254,19 @@ export default function StockChart({ symbol, exchange, initialData = [], theme, 
                   isAnimationActive={false}
                   activeDot={{ r: 4, strokeWidth: 0 }}
                 />
+                {MOVING_AVERAGES.filter((windowSize) => movingAverages[windowSize]).map((windowSize) => (
+                  <Line
+                    key={windowSize}
+                    type="monotone"
+                    dataKey={`MA${windowSize}`}
+                    name={`${windowSize}-day average`}
+                    stroke={windowSize === 50 ? '#f59e0b' : windowSize === 100 ? '#8b5cf6' : '#10b981'}
+                    strokeWidth={1.5}
+                    dot={false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                ))}
               </AreaChart>
             ) : (
               <BarChart data={data} margin={{ top: 16, right: 12, bottom: 4, left: 4 }}>
@@ -197,7 +293,9 @@ export default function StockChart({ symbol, exchange, initialData = [], theme, 
           </ResponsiveContainer>
         )}
       </div>
-      <p className="chart-caption">Hover or tap a data point to inspect its value. Charts show provider-supplied historical data.</p>
+      <p className="chart-caption">
+        Hover or tap a data point to inspect its value. Provider history · {chartSources.join(', ') || 'source details shown in company snapshot'}.
+      </p>
     </section>
   );
 }

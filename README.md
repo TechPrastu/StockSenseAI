@@ -5,9 +5,10 @@ StockSenseAI is a web application and command-line tool for Indian stock market 
 ## Features
 
 - **Live Market Indexes**: Home page displays live NSE index cards, including NIFTY, BANK NIFTY, FIN NIFTY, SENSEX, and MIDCP NIFTY.
-- **Stock Search & Preview**: Search symbols with autocomplete and preview live stock prices instantly.
-- **Dashboard Analytics**: View stock overview, company essentials, price charts, historical trend data, and AI prediction insights.
-- **Top Searched Stocks**: Dashboard highlights frequently searched NSE stocks as a “Top Searched Stocks” table.
+- **Stock Search & Preview**: Search by ticker or company name, select a matching exchange ticker, and preview live stock prices.
+- **Unified Research Workspace**: Use one page for company snapshots, price charts, financial statements, profile data, and model-generated stock analysis.
+- **Company Research**: Open `/company?symbol=AMBER&exchange=NSE` for company research; `/dashboard` is an alias to the same React workspace.
+- **Top Searched Stocks**: Frequently searched NSE stocks remain available in the workspace’s Analysis tab.
 - **Custom Themes**: Light and dark theme support for better readability.
 - **Responsive React UI**: React and Vite frontend with Flask API integration; production assets are served by Flask.
 - **AI Predictions**: Historical model-based insights and direction forecasts for selected stocks.
@@ -32,6 +33,8 @@ StockSenseAI
 │   └── style.css
 ├── frontend
 │   ├── src
+│   │   └── components
+│   │       └── CompanyResearchPage.jsx
 │   ├── package.json
 │   └── vite.config.js
 ├── templates
@@ -82,6 +85,14 @@ Then start Vite in another terminal:
 
 Open `http://127.0.0.1:5173/`. Vite proxies API requests to Flask at `http://127.0.0.1:5000`; set
 `VITE_API_PROXY_TARGET` in `frontend/.env.local` if Flask runs at a different address.
+Search by symbol (for example `AMBER`) to open the common Research workspace. Direct links use
+`/company?symbol=AMBER&exchange=NSE`; `/dashboard?symbol=AMBER&exchange=NSE` opens the same page
+for compatibility. The Analysis tab retains investment-horizon selection, model insights,
+technical/fundamental analysis, and top-searched stocks. Company details and model analysis are
+loaded independently, so a failed analysis request does not block the rest of the research page.
+If running Flask without Vite and `frontend/dist` has not been built, the company page returns an
+explicit build-required response; `/dashboard` continues to serve the legacy Flask template fallback
+until the React frontend is built.
 
 To build the frontend and serve it from Flask, run:
    ```bash
@@ -187,7 +198,8 @@ npm run build
 ## Key Notes
 
 - Home page now uses live index data and removes unsupported `GIFT NIFTY` cards.
-- Dashboard no longer shows a misleading peer comparison section — it now displays top searched stocks.
+- The React `/company` and `/dashboard` routes share one research workspace; the Analysis tab includes model output, investment-horizon controls, and top-searched stocks.
+- Company research is available at `/company?symbol=<SYMBOL>&exchange=<NSE|BSE>` and includes source/freshness labels and an investment disclaimer.
 - CI workflows were improved with YAML fixes, Python 3.12 support, and `actions/setup-python@v5` alignment.
 
 ## Contributing
