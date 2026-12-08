@@ -9,6 +9,8 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import stock_web_app
+
 from stock_web_app import (
     app,
     normalize_exchange,
@@ -26,6 +28,9 @@ from stock_web_app import (
     _stock_cache_fetched_at,
     _stock_cache_lock,
     _stock_cache_key,
+    _install_nse_fetch_logging,
+    _refresh_index_cache_once,
+    get_runtime_diagnostics,
     get_stock_payload_snapshot,
     _normalize_income_statements,
     get_company_financials,
@@ -52,6 +57,68 @@ class TestExchangeSelection(unittest.TestCase):
         self.assertEqual(get_exchange_candidates('NSE'), ['NSE', 'BSE'])
         self.assertEqual(get_exchange_candidates('BSE'), ['BSE', 'NSE'])
         self.assertEqual(get_exchange_candidates('invalid'), ['NSE', 'BSE'])
+
+    def test_runtime_diagnostics_map_configured_render_region(self):
+        with patch.dict(
+            os.environ,
+            {'RENDER': 'true', 'APP_DEPLOY_REGION': 'singapore'},
+            clear=True
+        ):
+            details = get_runtime_diagnostics()
+
+        self.assertEqual(details['platform'], 'render')
+        self.assertEqual(details['region'], 'singapore')
+        self.assertEqual(details['country_code'], 'SG')
+        self.assertEqual(details['country_source'], 'region_mapping')
+
+    def test_nse_http_diagnostic_logs_status_without_response_body(self):
+        response = type(
+            'Response',
+            (),
+            {
+                'status_code': 403,
+                'headers': {'Content-Type': 'text/html'},
+                'content': b'<html>blocked</html>'
+            }
+        )()
+        client = type(
+            'NseClient',
+            (),
+            {'session': type('Session', (), {'fetch': MagicMock(return_value=response)})()}
+        )()
+
+        _install_nse_fetch_logging(client)
+        with self.assertLogs(app.logger, level='WARNING') as log_output:
+            client.session.fetch('https://www.nseindia.com/api/quote-equity?symbol=IREDA')
+
+        self.assertTrue(any('http_status=403' in message for message in log_output.output))
+        self.assertTrue(any('content_type=text/html' in message for message in log_output.output))
+        self.assertTrue(any('response_bytes=20' in message for message in log_output.output))
+        self.assertFalse(any('blocked' in message for message in log_output.output))
+
+    def test_recent_index_snapshot_prevents_duplicate_provider_refresh(self):
+        with stock_web_app._index_cache_lock:
+            previous_cache = dict(stock_web_app._index_cache)
+            previous_updated_at = stock_web_app._index_cache_updated_monotonic
+            stock_web_app._index_cache.update({
+                'market_open': True,
+                'indices': {'nifty50': {'last': '1.00'}},
+                'server_time': 'test'
+            })
+            stock_web_app._index_cache_updated_monotonic = time.monotonic()
+
+        try:
+            with patch('stock_web_app.is_indian_market_open', return_value=True), \
+                 patch('stock_web_app.fetch_index_quote_data') as fetch_indices:
+                result = _refresh_index_cache_once()
+
+            fetch_indices.assert_not_called()
+            self.assertEqual(result['indices']['nifty50']['last'], '1.00')
+        finally:
+            with stock_web_app._index_cache_lock:
+                stock_web_app._index_cache.clear()
+                stock_web_app._index_cache.update(previous_cache)
+                stock_web_app._index_cache_updated_monotonic = previous_updated_at
 
     @patch('stock_web_app._load_nse_symbol_catalog')
     def test_get_exchange_symbols_uses_nse_catalog(self, mock_load_nse_symbol_catalog):
@@ -369,7 +436,10 @@ class TestStockPriceFallback(unittest.TestCase):
         self.assertIsNone(result['price_change'])
         self.assertTrue(any('yfinance info returned no fields for TCS.NS' in message for message in log_output.output))
         self.assertTrue(any('Yahooquery metadata for TCS.NS' in message for message in log_output.output))
-        self.assertTrue(any('NSE quote returned no fields for TCS' in message for message in log_output.output))
+        self.assertTrue(any(
+            'provider=nse operation=quote symbol=TCS outcome=empty' in message
+            for message in log_output.output
+        ))
         self.assertEqual(result['data_status'], 'partial')
         self.assertEqual(result['quote_status'], 'historical')
 

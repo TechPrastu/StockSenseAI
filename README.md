@@ -129,7 +129,8 @@ application does not add retries for provider failures or attempt to work around
 fetches metadata modules together, requests the NSE quote once per stock refresh, and uses an
 on-demand per-stock cache rather than a continuously polling stock updater. Complete snapshots are
 cached for 60 seconds; partial, stale, and unavailable results are cached for 5 minutes to prevent
-repeated provider requests during an outage.
+repeated provider requests during an outage. Market-index snapshots refresh every 30 seconds during
+market hours and every 5 minutes outside market hours.
 
 Stock responses include `data_status` (`available`, `partial`, `stale`, or `unavailable`),
 `data_status_message`, `data_sources`, and quote freshness/source fields. A stale response retains
@@ -138,33 +139,6 @@ invented prices. `yfinance` historical requests use a 10-second timeout. The exi
 nsetools clients do not expose a compatible per-call timeout through the current integration, so
 their transport-level timeout remains a provider-library limitation. No replacement-provider
 credentials are configured or required.
-
-The company research API is `GET /api/company?symbol=AMBER&exchange=NSE`. It composes a cached stock
-snapshot with an on-demand Yahooquery income-statement lookup; financial statement results (including
-unavailable results) are cached for five minutes. `GET /chart_data` serves supported historical
-periods (`1m`, `3m`, `6m`, `ytd`, `1y`, `3y`, `5y`, and `max`, as supported by Yahoo Finance). Company
-and chart responses expose source and freshness fields; a historical close is not described as a live
-quote.
-Company autocomplete supports both ticker and name queries. `GET /api/company-search?query=Juniper%20Green%20Energy%20Ltd&exchange=NSE`
-uses Yahoo Finance search, returns matching exchange tickers with provider-supplied company names, and
-caches successful results for five minutes. Name search is debounced in the UI; if the search provider
-is unavailable, ticker autocomplete and manual ticker entry remain usable.
-The Analysis tab uses `GET /api/dashboard?symbol=AMBER&exchange=NSE&timeframe=swing` (also `medium`
-or `long`) for model-generated insights and a calculated technical/fundamental report. Its top-searched
-list reflects search activity, not a vetted peer comparison. The company snapshot and analysis request
-are independent so an analysis-provider error does not hide company research.
-
-Yahoo Finance/yahooquery may provide annual and quarterly income-statement rows and basic profile
-fields. The app preserves missing metrics as unavailable and does not estimate missing values.
-Provider data is best-effort and may be delayed or incomplete. Ownership by promoter/FII/DII/public,
-verified peer sets, company news, exchange filings, corporate actions, segment breakdowns, and
-verified executive biographies are not supplied by the configured providers, so these sections are
-explicitly marked unavailable rather than inferred. There is no separate consolidated/standalone
-selection unless a source can substantiate that distinction. No paid service or new credential is
-required.
-
-The company page is informational only, not personalized investment advice or a recommendation to
-buy or sell securities. Check official company and exchange disclosures before making decisions.
 
 **Provider diagnostics:** At startup, the server logs its platform, service hostname, configured
 region/country, Python and provider-library versions, and timezone. Provider calls log elapsed time,
@@ -183,11 +157,6 @@ manually, so verify its location in Render. Render does not support moving an ex
 another region; create a new service to change regions. See
 [Render regions](https://render.com/docs/regions) and
 [Render environment variables](https://render.com/docs/environment-variables).
-
-The Blueprint sets `APP_DEPLOY_REGION=oregon` and `APP_COUNTRY_CODE=US` as diagnostic metadata,
-matching Render's default for new Blueprint services. If the existing service is in another region,
-change both values to match its location in the Render Dashboard. These values do not move the
-service, geolocate its outbound IP, or change market-data provider access.
 
 Market-data providers can impose access, geographic, and request-frequency restrictions that vary
 by deployment IP. A provider returning HTTP 401/403/429 or non-JSON content cannot be made reliable
