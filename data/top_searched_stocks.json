@@ -1,15 +1,15 @@
 {
   "TCS": {
-    "count": 10,
-    "last_searched_at": "22:51:34 IST",
+    "count": 14,
+    "last_searched_at": "09:10:43 IST",
     "fallback": {
       "name": "Tata Consultancy Services Limited",
       "sector": "Technology",
-      "price": "2546.00",
-      "change": "1.84",
-      "updated_at": "23:10:02 IST"
+      "price": "2667.10",
+      "change": "0.09",
+      "updated_at": "2026-12-08 10:10:00"
     },
-    "last_updated_at": "23:10:02 IST"
+    "last_updated_at": "22:36:08 IST"
   },
   "INFY": {
     "count": 7,
@@ -17,15 +17,15 @@
     "fallback": {
       "name": "Infosys Limited",
       "sector": "Technology",
-      "price": "1171.30",
-      "change": "1.69",
-      "updated_at": "23:10:02 IST"
+      "price": "1228.90",
+      "change": "0.57",
+      "updated_at": "2026-12-08 10:10:01"
     },
-    "last_updated_at": "23:10:02 IST"
+    "last_updated_at": "22:36:16 IST"
   },
   "RELIANCE": {
-    "count": 2,
-    "last_searched_at": "22:41:54 IST",
+    "count": 4,
+    "last_searched_at": "22:15:01 IST",
     "fallback": {
       "name": "Reliance Industries Limited",
       "sector": "Energy",
@@ -36,16 +36,16 @@
     "last_updated_at": "08:51:51 IST"
   },
   "BSE": {
-    "count": 7,
-    "last_searched_at": "22:43:41 IST",
+    "count": 9,
+    "last_searched_at": "00:07:34 IST",
     "fallback": {
       "name": "BSE Limited",
       "sector": "Financial Services",
-      "price": "4121.40",
-      "change": "1.05",
-      "updated_at": "23:10:02 IST"
+      "price": "4048.00",
+      "change": "-0.76",
+      "updated_at": "2026-12-08 10:10:00"
     },
-    "last_updated_at": "23:10:02 IST"
+    "last_updated_at": "22:36:09 IST"
   },
   "CDSL": {
     "count": 1,
@@ -139,16 +139,16 @@
     }
   },
   "NSE": {
-    "count": 5,
-    "last_searched_at": "23:39:27 IST",
+    "count": 9,
+    "last_searched_at": "07:57:52 IST",
     "fallback": {
       "name": "National Stock Exchange of India Limited",
       "sector": "Financial Services",
-      "price": "2322.85",
-      "change": "0.09",
-      "updated_at": "23:10:02 IST"
+      "price": "2355.30",
+      "change": "1.69",
+      "updated_at": "2026-12-08 10:28:39"
     },
-    "last_updated_at": "23:10:02 IST"
+    "last_updated_at": "22:36:13 IST"
   },
   "AYM SYNTEX": {
     "count": 1,
@@ -162,16 +162,16 @@
     }
   },
   "AYMSYNTEX": {
-    "count": 6,
-    "last_searched_at": "22:48:04 IST",
+    "count": 8,
+    "last_searched_at": "09:06:26 IST",
     "fallback": {
       "name": "AYM Syntex Limited",
       "sector": "Consumer Cyclical",
-      "price": "253.95",
-      "change": "-0.76",
-      "updated_at": "23:10:02 IST"
+      "price": "249.80",
+      "change": "0.04",
+      "updated_at": "2026-12-08 09:59:41"
     },
-    "last_updated_at": "23:10:02 IST"
+    "last_updated_at": "22:36:14 IST"
   },
   "AARTECH": {
     "count": 1,
@@ -185,10 +185,87 @@
     }
   },
   "GROWW": {
-    "count": 1,
-    "last_searched_at": "23:09:59 IST",
+    "count": 2,
+    "last_searched_at": "23:39:11 IST",
     "fallback": {
       "name": "GROWW",
+      "sector": "N/A",
+      "price": "N/A",
+      "change": "0.00",
+      "updated_at": "--"
+    }
+  },
+  "AEQUS": {
+    "count": 1,
+    "last_searched_at": "23:40:20 IST",
+    "fallback": {
+      "name": "AEQUS",
+      "sector": "N/A",
+      "price": "N/A",
+      "change": "0.00",
+      "updated_at": "--"
+    }
+  },
+  "NIBE": {
+    "count": 2,
+    "last_searched_at": "08:01:48 IST",
+    "fallback": {
+      "name": "NIBE",
+      "sector": "N/A",
+      "price": "N/A",
+      "change": "0.00",
+      "updated_at": "--"
+    }
+  },
+  "NSDL": {
+    "count": 2,
+    "last_searched_at": "00:06:44 IST",
+    "fallback": {
+      "name": "NSDL",
+      "sector": "N/A",
+      "price": "N/A",
+      "change": "0.00",
+      "updated_at": "--"
+    }
+  },
+  "RELAXO": {
+    "count": 1,
+    "last_searched_at": "00:07:51 IST",
+    "fallback": {
+      "name": "RELAXO",
+      "sector": "N/A",
+      "price": "N/A",
+      "change": "0.00",
+      "updated_at": "--"
+    }
+  },
+  "INOXINDIA": {
+    "count": 2,
+    "last_searched_at": "00:13:58 IST",
+    "fallback": {
+      "name": "INOXINDIA",
+      "sector": "N/A",
+      "price": "N/A",
+      "change": "0.00",
+      "updated_at": "--"
+    }
+  },
+  "AMBER": {
+    "count": 3,
+    "last_searched_at": "22:14:46 IST",
+    "fallback": {
+      "name": "AMBER",
+      "sector": "N/A",
+      "price": "N/A",
+      "change": "0.00",
+      "updated_at": "--"
+    }
+  },
+  "JUNIPER": {
+    "count": 1,
+    "last_searched_at": "22:20:54 IST",
+    "fallback": {
+      "name": "JUNIPER",
       "sector": "N/A",
       "price": "N/A",
       "change": "0.00",
