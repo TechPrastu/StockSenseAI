@@ -1,19 +1,26 @@
 from flask import Flask, render_template, request, jsonify, send_from_directory
 from datetime import datetime, time, timezone, timedelta
 import copy
+import importlib.metadata
+import logging
+import platform
 import threading
 import time as time_module
 import json
 from pathlib import Path
 import os
+from urllib.parse import urlsplit
 
 app = Flask(__name__)
+app.logger.setLevel(logging.INFO)
 _nse = None
 _stock_predictor = None
 _logger = None
 _recent_searches = []  # Store recent search history
 _nse_exchange_calendar = None
 _index_cache_lock = threading.Lock()
+_index_refresh_lock = threading.Lock()
+_index_cache_updated_monotonic = None
 _index_cache = {
     'market_open': False,
     'indices': {},
@@ -26,6 +33,8 @@ _stock_cache_fetched_at = {}
 _stock_cache_refresh_locks = {}
 STOCK_CACHE_TTL_SECONDS = 60
 STOCK_FAILURE_CACHE_TTL_SECONDS = 300
+INDEX_OPEN_REFRESH_SECONDS = 30
+INDEX_CLOSED_REFRESH_SECONDS = 300
 COMPANY_FINANCIAL_CACHE_TTL_SECONDS = 300
 COMPANY_SEARCH_CACHE_TTL_SECONDS = 300
 COMPANY_SEARCH_CACHE_MAX_ENTRIES = 128
@@ -38,6 +47,14 @@ _company_search_cache = {}
 _company_financial_cache_lock = threading.Lock()
 _company_financial_cache = {}
 _company_financial_refresh_locks = {}
+
+RENDER_REGION_COUNTRY_CODES = {
+    'oregon': 'US',
+    'ohio': 'US',
+    'virginia': 'US',
+    'frankfurt': 'DE',
+    'singapore': 'SG'
+}
 
 TOP_SEARCHED_FILE = Path(__file__).resolve().parent / 'data' / 'top_searched_stocks.json'
 FRONTEND_DIST = Path(__file__).resolve().parent / 'frontend' / 'dist'
@@ -70,6 +87,123 @@ STOCK_BASE_METADATA = {
 }
 
 
+def get_runtime_diagnostics():
+    region = os.environ.get('APP_DEPLOY_REGION', '').strip().lower()
+    configured_country = os.environ.get('APP_COUNTRY_CODE', '').strip().upper()
+    country_code = (
+        configured_country
+        if len(configured_country) == 2 and configured_country.isalpha()
+        else RENDER_REGION_COUNTRY_CODES.get(region, 'unknown')
+    )
+    country_source = (
+        'configured'
+        if len(configured_country) == 2 and configured_country.isalpha()
+        else 'region_mapping' if country_code != 'unknown' else 'not_configured'
+    )
+    provider_versions = {}
+    for package in ('yfinance', 'yahooquery', 'nsetools', 'requests'):
+        try:
+            provider_versions[package] = importlib.metadata.version(package)
+        except importlib.metadata.PackageNotFoundError:
+            provider_versions[package] = 'not-installed'
+
+    return {
+        'platform': 'render' if os.environ.get('RENDER', '').lower() == 'true' else 'local',
+        'region': region or 'unknown',
+        'country_code': country_code,
+        'country_source': country_source,
+        'service': os.environ.get('RENDER_SERVICE_NAME', 'unknown'),
+        'hostname': os.environ.get('RENDER_EXTERNAL_HOSTNAME', 'unknown'),
+        'python': platform.python_version(),
+        'os': platform.system(),
+        'timezone': datetime.now().astimezone().tzname() or 'unknown',
+        'outbound_proxy_configured': any(
+            os.environ.get(key) for key in ('HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY')
+        ),
+        'provider_versions': provider_versions
+    }
+
+
+def log_runtime_diagnostics():
+    details = get_runtime_diagnostics()
+    versions = ','.join(
+        f'{package}:{version}'
+        for package, version in details['provider_versions'].items()
+    )
+    app.logger.info(
+        'runtime platform=%s service=%s hostname=%s region=%s country_code=%s '
+        'country_source=%s python=%s os=%s timezone=%s outbound_proxy_configured=%s '
+        'providers=%s',
+        details['platform'],
+        details['service'],
+        details['hostname'],
+        details['region'],
+        details['country_code'],
+        details['country_source'],
+        details['python'],
+        details['os'],
+        details['timezone'],
+        details['outbound_proxy_configured'],
+        versions
+    )
+
+
+def _install_nse_fetch_logging(nse_client):
+    provider_session = getattr(nse_client, 'session', None)
+    original_fetch = getattr(provider_session, 'fetch', None)
+    if not callable(original_fetch) or getattr(
+        provider_session,
+        '_stocksenseai_fetch_logging_installed',
+        False
+    ):
+        return
+
+    def logged_fetch(url):
+        started_at = time_module.monotonic()
+        parsed_url = urlsplit(str(url))
+        host = parsed_url.hostname or 'unknown'
+        path = parsed_url.path or '/'
+        try:
+            response = original_fetch(url)
+        except Exception as exc:
+            app.logger.warning(
+                'market_data provider=nse operation=http_fetch outcome=error host=%s path=%s '
+                'error_type=%s elapsed_ms=%d message=%s',
+                host,
+                path,
+                type(exc).__name__,
+                round((time_module.monotonic() - started_at) * 1000),
+                str(exc).replace('\n', ' ')[:160]
+            )
+            raise
+
+        status_code = getattr(response, 'status_code', 'unknown')
+        headers = getattr(response, 'headers', {}) or {}
+        content_type = headers.get('Content-Type', 'unknown')
+        content = getattr(response, 'content', b'')
+        response_bytes = len(content) if isinstance(content, (bytes, str)) else 'unknown'
+        outcome = 'error' if isinstance(status_code, int) and status_code >= 400 else 'response'
+        log_method = app.logger.warning if outcome == 'error' else app.logger.info
+        log_method(
+            'market_data provider=nse operation=http_fetch outcome=%s host=%s path=%s '
+            'http_status=%s content_type=%s response_bytes=%s elapsed_ms=%d',
+            outcome,
+            host,
+            path,
+            status_code,
+            str(content_type).replace('\n', ' ')[:80],
+            response_bytes,
+            round((time_module.monotonic() - started_at) * 1000)
+        )
+        return response
+
+    provider_session.fetch = logged_fetch
+    provider_session._stocksenseai_fetch_logging_installed = True
+
+
+log_runtime_diagnostics()
+
+
 def _run_yf_call(callable_obj, *args, **kwargs):
     """Run yfinance calls without changing process-global streams."""
     return callable_obj(*args, **kwargs)
@@ -86,6 +220,7 @@ def get_nse():
     if _nse is None:
         from nsetools import Nse
         _nse = Nse()
+        _install_nse_fetch_logging(_nse)
     return _nse
 
 def get_stock_predictor():
@@ -1092,23 +1227,41 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
         )
 
     nse_data = {}
+    nse_started_at = time_module.monotonic()
     try:
         quote_data = get_nse().get_quote(symbol.lower())
         if isinstance(quote_data, dict):
             nse_data = quote_data
             if not any(nse_data.values()):
-                app.logger.warning('NSE quote returned no fields for %s', symbol)
+                app.logger.warning(
+                    'market_data provider=nse operation=quote symbol=%s outcome=empty '
+                    'elapsed_ms=%d',
+                    symbol,
+                    round((time_module.monotonic() - nse_started_at) * 1000)
+                )
+            else:
+                app.logger.info(
+                    'market_data provider=nse operation=quote symbol=%s outcome=success '
+                    'fields=%d elapsed_ms=%d',
+                    symbol,
+                    len(nse_data),
+                    round((time_module.monotonic() - nse_started_at) * 1000)
+                )
         else:
             app.logger.warning(
-                'NSE quote returned %s for %s instead of an object',
+                'market_data provider=nse operation=quote symbol=%s outcome=invalid '
+                'response_type=%s elapsed_ms=%d',
+                symbol,
                 type(quote_data).__name__,
-                symbol
+                round((time_module.monotonic() - nse_started_at) * 1000)
             )
     except Exception as exc:
         app.logger.warning(
-            'NSE quote lookup failed for %s (%s): %s',
+            'market_data provider=nse operation=quote symbol=%s outcome=error '
+            'error_type=%s elapsed_ms=%d message=%s',
             symbol,
             type(exc).__name__,
+            round((time_module.monotonic() - nse_started_at) * 1000),
             str(exc).replace('\n', ' ')[:200]
         )
 
@@ -1596,48 +1749,63 @@ def _current_ist_time_str():
 
 
 def _refresh_index_cache_once():
-    market_open = is_indian_market_open()
-    fresh_indices = fetch_index_quote_data()
+    global _index_cache_updated_monotonic
+    with _index_refresh_lock:
+        market_open = is_indian_market_open()
+        with _index_cache_lock:
+            previous_indices = _index_cache.get('indices', {})
+            previous_payload = dict(_index_cache)
+            updated_at = _index_cache_updated_monotonic
 
-    with _index_cache_lock:
-        previous_indices = _index_cache.get('indices', {})
-
-    indices = {}
-    now_ist = _current_ist_time_str()
-    for index_id, index_info in fresh_indices.items():
-        previous = previous_indices.get(index_id, {})
-        prev_signature = (
-            previous.get('last'),
-            previous.get('change'),
-            previous.get('percent')
+        refresh_interval = (
+            INDEX_OPEN_REFRESH_SECONDS if market_open
+            else INDEX_CLOSED_REFRESH_SECONDS
         )
-        curr_signature = (
-            index_info.get('last'),
-            index_info.get('change'),
-            index_info.get('percent')
-        )
+        if (
+            previous_indices
+            and updated_at is not None
+            and time_module.monotonic() - updated_at < refresh_interval
+        ):
+            return previous_payload
 
-        api_time = index_info.get('api_time')
-        prev_updated_at = previous.get('updated_at')
+        fresh_indices = fetch_index_quote_data()
+        indices = {}
+        now_ist = _current_ist_time_str()
+        for index_id, index_info in fresh_indices.items():
+            previous = previous_indices.get(index_id, {})
+            prev_signature = (
+                previous.get('last'),
+                previous.get('change'),
+                previous.get('percent')
+            )
+            curr_signature = (
+                index_info.get('last'),
+                index_info.get('change'),
+                index_info.get('percent')
+            )
 
-        if curr_signature != prev_signature:
-            updated_at = api_time or now_ist
-        else:
-            updated_at = prev_updated_at or api_time or '--'
+            api_time = index_info.get('api_time')
+            prev_updated_at = previous.get('updated_at')
 
-        merged = dict(index_info)
-        merged['updated_at'] = updated_at
-        merged.pop('api_time', None)
-        indices[index_id] = merged
+            if curr_signature != prev_signature:
+                updated_at = api_time or now_ist
+            else:
+                updated_at = prev_updated_at or api_time or '--'
 
-    payload = {
-        'market_open': market_open,
-        'indices': indices,
-        'server_time': _current_ist_time_str()
-    }
-    with _index_cache_lock:
-        _index_cache.update(payload)
-    return payload
+            merged = dict(index_info)
+            merged['updated_at'] = updated_at
+            merged.pop('api_time', None)
+            indices[index_id] = merged
+
+        payload = {
+            'market_open': market_open,
+            'indices': indices,
+            'server_time': _current_ist_time_str()
+        }
+        with _index_cache_lock:
+            _index_cache.update(payload)
+            _index_cache_updated_monotonic = time_module.monotonic()
+        return payload
 
 
 def _index_updater_loop():
@@ -1645,9 +1813,18 @@ def _index_updater_loop():
     while True:
         try:
             payload = _refresh_index_cache_once()
-            sleep_seconds = 1 if payload.get('market_open') else 30
-        except Exception:
-            sleep_seconds = 5
+            sleep_seconds = (
+                INDEX_OPEN_REFRESH_SECONDS if payload.get('market_open')
+                else INDEX_CLOSED_REFRESH_SECONDS
+            )
+        except Exception as exc:
+            app.logger.warning(
+                'market_data provider=index_cache operation=refresh outcome=error '
+                'error_type=%s message=%s',
+                type(exc).__name__,
+                str(exc).replace('\n', ' ')[:200]
+            )
+            sleep_seconds = INDEX_CLOSED_REFRESH_SECONDS
         time_module.sleep(sleep_seconds)
 
 
