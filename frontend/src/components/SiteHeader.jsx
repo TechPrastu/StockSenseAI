@@ -11,8 +11,8 @@ export default function SiteHeader({ activePage, theme, onToggleTheme }) {
 
       <nav className="primary-nav" aria-label="Main navigation">
         <a className={activePage === 'home' ? 'active' : ''} href="/">Markets</a>
-        <a className={activePage === 'dashboard' ? 'active' : ''} href="/dashboard?symbol=RELIANCE&exchange=NSE">
-          Stock analysis
+        <a className={activePage === 'research' ? 'active' : ''} href="/company?symbol=RELIANCE&exchange=NSE">
+          Research
         </a>
       </nav>
 

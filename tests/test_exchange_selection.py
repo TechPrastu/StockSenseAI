@@ -27,6 +27,12 @@ from stock_web_app import (
     _stock_cache_lock,
     _stock_cache_key,
     get_stock_payload_snapshot,
+    _normalize_income_statements,
+    get_company_financials,
+    _company_financial_cache,
+    _company_financial_cache_lock,
+    _company_search_cache,
+    _company_search_cache_lock,
 )
 
 
@@ -55,6 +61,68 @@ class TestExchangeSelection(unittest.TestCase):
 
         self.assertEqual(symbols, ['RELIANCE', 'TCS'])
         mock_load_nse_symbol_catalog.assert_called_once()
+
+
+class TestCompanySearch(unittest.TestCase):
+    def setUp(self):
+        with _company_search_cache_lock:
+            _company_search_cache.clear()
+        app.config['TESTING'] = True
+
+    def test_company_name_search_returns_exchange_ticker_and_caches_results(self):
+        search_result = MagicMock()
+        search_result.quotes = [
+            {
+                'symbol': 'JNPR.NS',
+                'longname': 'Juniper Green Energy Limited',
+                'shortname': 'JUNIPER GREEN ENERGY LTD',
+            },
+            {
+                'symbol': 'JNPR.BO',
+                'longname': 'Juniper Green Energy Limited',
+            },
+            {
+                'symbol': 'UNRELATED.L',
+                'longname': 'Unrelated plc',
+            },
+        ]
+        with patch('yfinance.Search', return_value=search_result) as yahoo_search:
+            client = app.test_client()
+            response = client.get(
+                '/api/company-search?query=JUNIPER%20GREEN%20ENERGY%20LTD&exchange=NSE'
+            )
+            repeated_response = client.get(
+                '/api/company-search?query=JUNIPER%20GREEN%20ENERGY%20LTD&exchange=NSE'
+            )
+
+        payload = response.get_json()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload['source'], 'Yahoo Finance search')
+        self.assertEqual(payload['companies'], [{
+            'symbol': 'JNPR',
+            'name': 'Juniper Green Energy Limited',
+            'exchange': 'NSE',
+        }])
+        self.assertEqual(repeated_response.get_json()['companies'], payload['companies'])
+        yahoo_search.assert_called_once_with(
+            'JUNIPER GREEN ENERGY LTD',
+            max_results=10,
+            news_count=0,
+            lists_count=0,
+            timeout=10,
+            raise_errors=True,
+        )
+
+    def test_company_name_search_validates_query_and_reports_provider_failure(self):
+        with patch('yfinance.Search') as yahoo_search:
+            short_query = app.test_client().get('/api/company-search?query=A')
+        self.assertEqual(short_query.status_code, 400)
+        yahoo_search.assert_not_called()
+
+        with patch('yfinance.Search', side_effect=RuntimeError('provider unavailable')):
+            failed_response = app.test_client().get('/api/company-search?query=JUNIPER')
+        self.assertEqual(failed_response.status_code, 502)
+        self.assertIn('temporarily unavailable', failed_response.get_json()['error'])
 
 
 class TestTechnoFundamentalAnalysis(unittest.TestCase):
@@ -563,6 +631,199 @@ class TestUnavailableDashboardData(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(payload['data_status'], 'unavailable')
         self.assertIsNone(payload['error'])
+
+
+class TestCompanyResearchData(unittest.TestCase):
+    def test_company_financial_adapter_normalizes_and_caches_provider_rows(self):
+        symbol = 'FINADAPTERTEST'
+        cache_key = f'{symbol}.NS'
+        with _company_financial_cache_lock:
+            _company_financial_cache.pop(cache_key, None)
+        provider_result = {
+            cache_key: {
+                'incomeStatementHistory': {
+                    'incomeStatementHistory': [{
+                        'endDate': '2025-03-31',
+                        'totalRevenue': 500,
+                        'netIncome': 25,
+                    }]
+                },
+                'incomeStatementHistoryQuarterly': {
+                    'incomeStatementHistory': [{
+                        'endDate': '2025-09-30',
+                        'totalRevenue': 150,
+                        'netIncome': 10,
+                    }]
+                }
+            }
+        }
+        with patch('yahooquery.Ticker') as mock_ticker:
+            mock_ticker.return_value.get_modules.return_value = provider_result
+            annual, quarterly = (
+                get_company_financials(symbol)['annual'],
+                get_company_financials(symbol)['quarterly']
+            )
+
+        self.assertEqual(annual[0]['revenue'], 500)
+        self.assertEqual(quarterly[0]['net_profit'], 10)
+        mock_ticker.return_value.get_modules.assert_called_once()
+
+    def test_company_financial_provider_failure_returns_cached_unavailable_shape(self):
+        symbol = 'FINFAILTEST'
+        cache_key = f'{symbol}.NS'
+        with _company_financial_cache_lock:
+            _company_financial_cache.pop(cache_key, None)
+        with patch('yahooquery.Ticker') as mock_ticker:
+            mock_ticker.return_value.get_modules.side_effect = RuntimeError('HTTP 429')
+            with self.assertLogs(app.logger, level='WARNING'):
+                first = get_company_financials(symbol)
+                second = get_company_financials(symbol)
+
+        self.assertEqual(first['status'], 'unavailable')
+        self.assertEqual(first, second)
+        self.assertEqual(first['annual'], [])
+        mock_ticker.return_value.get_modules.assert_called_once()
+
+    def test_company_page_requires_built_react_assets_when_not_using_vite(self):
+        app.config['TESTING'] = True
+        with patch('stock_web_app.FRONTEND_DIST', Path('/missing-company-build')):
+            response = app.test_client().get('/company?symbol=AMBER')
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn('npm run build', response.get_json()['error'])
+
+    def test_income_statement_normalization_preserves_missing_values_and_calculates_growth(self):
+        financials = _normalize_income_statements({
+            'incomeStatementHistory': {
+                'incomeStatementHistory': [
+                    {
+                        'endDate': '2024-03-31',
+                        'totalRevenue': {'raw': 1000},
+                        'totalOperatingExpenses': {'raw': 800},
+                        'operatingIncome': {'raw': 100},
+                        'netIncome': {'raw': 50},
+                    },
+                    {
+                        'endDate': '2025-03-31',
+                        'totalRevenue': {'raw': 1200},
+                        'costOfRevenue': 0,
+                        'grossProfit': 0,
+                        'totalOperatingExpenses': 0,
+                        'ebit': 0,
+                        'netIncome': {'raw': 90},
+                        'dilutedEPS': {'raw': 4.5},
+                    },
+                ]
+            },
+            'incomeStatementHistoryQuarterly': {
+                'incomeStatementHistory': [
+                    {
+                        'endDate': '2024-09-30',
+                        'totalRevenue': {'raw': 250},
+                        'netIncome': {'raw': 20},
+                    },
+                    {
+                        'endDate': '2025-09-30',
+                        'totalRevenue': {'raw': 300},
+                        'netIncome': {'raw': 30},
+                    },
+                ]
+            }
+        })
+
+        self.assertEqual(financials['status'], 'available')
+        self.assertEqual(financials['currency'], 'INR')
+        annual = financials['annual'][0]
+        self.assertEqual(annual['period_end'], '2025-03-31')
+        self.assertEqual(annual['revenue'], 1200)
+        self.assertEqual(annual['revenue_yoy'], 20)
+        self.assertIsNone(annual['operating_margin'])
+        self.assertIsNone(annual['operating_profit'])
+        self.assertEqual(annual['net_margin'], 7.5)
+        self.assertIsNone(annual['expenses'])
+        self.assertEqual(annual['eps'], 4.5)
+        prior_annual = financials['annual'][1]
+        self.assertEqual(prior_annual['operating_margin'], 10)
+        self.assertEqual(prior_annual['expenses'], 800)
+        self.assertEqual(financials['quarterly'][0]['net_profit_yoy'], 50)
+
+    def test_company_api_returns_company_data_and_explicit_unavailable_sections(self):
+        app.config['TESTING'] = True
+        stock = _build_empty_stock_payload('AMBER')
+        stock.update({
+            'current_price': 7200.0,
+            'price_change': 100.0,
+            'price_change_percent': 100 / 7100,
+            'data_status': 'available',
+            'data_status_message': 'Provider data available.',
+            'data_sources': ['Yahoo Finance historical prices'],
+            'data_updated_at': '2026-12-08 15:00 IST',
+            'value_updated_at': '2026-12-08 15:00 IST',
+            'stock_profile': {
+                **stock['stock_profile'],
+                'company_name': 'Amber Enterprises India Limited',
+                'exchange': 'NSE',
+                'sector': 'Industrials',
+                'industry': 'Electrical Equipment',
+                'website': 'https://example.invalid',
+            }
+        })
+        financials = {
+            'status': 'available',
+            'source': 'Yahooquery financial statements',
+            'currency': 'INR',
+            'unit': 'as reported by provider',
+            'as_of': '2025-03-31',
+            'annual': [{'period_end': '2025-03-31', 'revenue': 100}],
+            'quarterly': [],
+            'message': '',
+        }
+        with patch('stock_web_app.get_stock_payload_snapshot', return_value=stock), \
+             patch('stock_web_app.get_company_financials', return_value=financials) as get_financials:
+            response = app.test_client().get('/api/company?symbol=AMBER&exchange=NSE')
+
+        payload = response.get_json()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload['company_profile']['company_name'], 'Amber Enterprises India Limited')
+        self.assertEqual(payload['financials']['annual'][0]['revenue'], 100)
+        self.assertEqual(payload['data_status'], 'available')
+        self.assertEqual(payload['data_updated_at'], '2026-12-08 15:00 IST')
+        self.assertEqual(payload['shareholding']['status'], 'unavailable')
+        self.assertEqual(payload['peers']['status'], 'unavailable')
+        self.assertEqual(payload['related_activity']['status'], 'unavailable')
+        self.assertIn('Yahooquery financial statements', payload['data_sources'])
+        get_financials.assert_called_once_with('AMBER', 'NSE', 'INR')
+
+    def test_company_api_keeps_stale_status_and_survives_snapshot_errors(self):
+        app.config['TESTING'] = True
+        stale = _build_empty_stock_payload('AMBER')
+        stale.update({
+            'data_status': 'stale',
+            'data_status_message': 'Showing cached data.',
+            'data_checked_at': '2026-12-08 15:05 IST'
+        })
+        with patch('stock_web_app.get_stock_payload_snapshot', return_value=stale), \
+             patch('stock_web_app.get_company_financials', return_value={
+                 'status': 'unavailable', 'source': None, 'currency': 'INR',
+                 'as_of': None, 'annual': [], 'quarterly': [], 'message': 'No statements.'
+             }):
+            stale_response = app.test_client().get('/api/company?symbol=AMBER')
+
+        self.assertEqual(stale_response.get_json()['data_status'], 'stale')
+        self.assertEqual(stale_response.get_json()['data_checked_at'], '2026-12-08 15:05 IST')
+
+        with patch('stock_web_app.get_stock_payload_snapshot', side_effect=RuntimeError('provider failed')), \
+             patch('stock_web_app.get_company_financials', return_value={
+                 'status': 'unavailable', 'source': None, 'currency': 'INR',
+                 'as_of': None, 'annual': [], 'quarterly': [], 'message': 'No statements.'
+             }):
+            unavailable_response = app.test_client().get('/api/company?symbol=AMBER')
+
+        unavailable = unavailable_response.get_json()
+        self.assertEqual(unavailable_response.status_code, 200)
+        self.assertEqual(unavailable['data_status'], 'unavailable')
+        self.assertIsNone(unavailable['stock']['current_price'])
+        self.assertEqual(unavailable['financials']['status'], 'unavailable')
 
 
 if __name__ == '__main__':

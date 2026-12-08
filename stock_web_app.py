@@ -26,10 +26,18 @@ _stock_cache_fetched_at = {}
 _stock_cache_refresh_locks = {}
 STOCK_CACHE_TTL_SECONDS = 60
 STOCK_FAILURE_CACHE_TTL_SECONDS = 300
+COMPANY_FINANCIAL_CACHE_TTL_SECONDS = 300
+COMPANY_SEARCH_CACHE_TTL_SECONDS = 300
+COMPANY_SEARCH_CACHE_MAX_ENTRIES = 128
 _search_store_lock = threading.Lock()
 _search_store = None
 _exchange_symbol_cache_lock = threading.Lock()
 _exchange_symbol_cache = {}
+_company_search_cache_lock = threading.Lock()
+_company_search_cache = {}
+_company_financial_cache_lock = threading.Lock()
+_company_financial_cache = {}
+_company_financial_refresh_locks = {}
 
 TOP_SEARCHED_FILE = Path(__file__).resolve().parent / 'data' / 'top_searched_stocks.json'
 FRONTEND_DIST = Path(__file__).resolve().parent / 'frontend' / 'dist'
@@ -254,6 +262,180 @@ def _safe_float(value):
         return None
 
 
+def _financial_value(value):
+    if isinstance(value, dict):
+        value = value.get('raw', value.get('value'))
+    return _safe_float(value)
+
+
+def _statement_rows(module):
+    if isinstance(module, list):
+        return module
+    if not isinstance(module, dict):
+        return []
+    for value in module.values():
+        if isinstance(value, list):
+            return value
+        if isinstance(value, dict):
+            for nested in value.values():
+                if isinstance(nested, list):
+                    return nested
+    return []
+
+
+def _statement_date(value):
+    if isinstance(value, dict):
+        value = value.get('raw', value.get('fmt'))
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(value, tz=timezone.utc).date().isoformat()
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace('Z', '+00:00')).date().isoformat()
+        except ValueError:
+            return None
+    return None
+
+
+def _normalize_income_statements(modules, currency='INR'):
+    statements = {}
+    for key, module_name in (
+        ('annual', 'incomeStatementHistory'),
+        ('quarterly', 'incomeStatementHistoryQuarterly')
+    ):
+        module = modules.get(module_name)
+        rows = []
+        for item in _statement_rows(module):
+            if not isinstance(item, dict):
+                continue
+            period_end = _statement_date(item.get('endDate') or item.get('periodEndDate'))
+            if not period_end:
+                continue
+            revenue = _financial_value(item.get('totalRevenue'))
+            expenses = _financial_value(
+                item.get('totalExpenses') or item.get('totalOperatingExpenses')
+            )
+            operating_profit = _financial_value(item.get('operatingIncome') or item.get('ebit'))
+            reported_operating_fields = (
+                'costOfRevenue',
+                'grossProfit',
+                'totalOperatingExpenses',
+                'operatingIncome',
+                'ebit'
+            )
+            has_operating_detail = any(
+                _financial_value(item.get(field)) not in (None, 0)
+                for field in reported_operating_fields
+            )
+            if revenue not in (None, 0) and not has_operating_detail:
+                expenses = None
+                operating_profit = None
+            rows.append({
+                'period_end': period_end,
+                'revenue': revenue,
+                'expenses': expenses,
+                'operating_profit': operating_profit,
+                'operating_margin': None,
+                'interest': _financial_value(item.get('interestExpense')),
+                'depreciation': _financial_value(
+                    item.get('depreciation') or item.get('depreciationAndAmortization')
+                ),
+                'profit_before_tax': _financial_value(item.get('incomeBeforeTax')),
+                'tax': _financial_value(item.get('taxProvision')),
+                'net_profit': _financial_value(item.get('netIncome')),
+                'net_margin': None,
+                'eps': _financial_value(item.get('dilutedEPS') or item.get('basicEPS')),
+                'revenue_yoy': None,
+                'net_profit_yoy': None,
+            })
+
+        rows.sort(key=lambda row: row['period_end'], reverse=True)
+        for row in rows:
+            if row['revenue'] not in (None, 0):
+                if row['operating_profit'] is not None:
+                    row['operating_margin'] = row['operating_profit'] / row['revenue'] * 100
+                if row['net_profit'] is not None:
+                    row['net_margin'] = row['net_profit'] / row['revenue'] * 100
+
+            period_date = datetime.fromisoformat(row['period_end']).date()
+            prior_year = next((
+                previous for previous in rows
+                if datetime.fromisoformat(previous['period_end']).date().year == period_date.year - 1
+                and datetime.fromisoformat(previous['period_end']).date().month == period_date.month
+            ), None)
+            if prior_year:
+                for field, growth_field in (
+                    ('revenue', 'revenue_yoy'),
+                    ('net_profit', 'net_profit_yoy')
+                ):
+                    previous_value = prior_year[field]
+                    current_value = row[field]
+                    if previous_value not in (None, 0) and current_value is not None:
+                        row[growth_field] = (current_value - previous_value) / abs(previous_value) * 100
+
+        statements[key] = rows
+
+    has_data = any(statements.values())
+    return {
+        'status': 'available' if has_data else 'unavailable',
+        'source': 'Yahooquery financial statements' if has_data else None,
+        'currency': currency,
+        'unit': 'as reported by provider',
+        'as_of': max(
+            (row['period_end'] for rows in statements.values() for row in rows),
+            default=None
+        ),
+        'annual': statements['annual'],
+        'quarterly': statements['quarterly'],
+        'message': '' if has_data else 'The configured provider did not return income-statement history for this company.',
+    }
+
+
+def get_company_financials(symbol, exchange='NSE', currency='INR'):
+    normalized_symbol = _normalize_symbol(symbol)
+    normalized_exchange = normalize_exchange(exchange)
+    ticker_symbol = normalized_symbol + get_exchange_suffix(normalized_exchange)
+    with _company_financial_cache_lock:
+        refresh_lock = _company_financial_refresh_locks.setdefault(ticker_symbol, threading.Lock())
+
+    with refresh_lock:
+        now = time_module.monotonic()
+        with _company_financial_cache_lock:
+            cached = _company_financial_cache.get(ticker_symbol)
+            if cached and now - cached['fetched_at'] < COMPANY_FINANCIAL_CACHE_TTL_SECONDS:
+                return copy.deepcopy(cached['payload'])
+
+        try:
+            from yahooquery import Ticker
+
+            modules = Ticker(ticker_symbol).get_modules([
+                'incomeStatementHistory',
+                'incomeStatementHistoryQuarterly'
+            ])
+            modules = modules if isinstance(modules, dict) else {}
+            company_modules = modules.get(ticker_symbol, {})
+            if not isinstance(company_modules, dict):
+                company_modules = {}
+            payload = _normalize_income_statements(company_modules, currency)
+        except Exception as exc:
+            app.logger.warning(
+                'Financial statement lookup failed for %s (%s): %s',
+                ticker_symbol,
+                type(exc).__name__,
+                str(exc).replace('\n', ' ')[:200]
+            )
+            payload = _normalize_income_statements({})
+
+        with _company_financial_cache_lock:
+            _company_financial_cache[ticker_symbol] = {
+                'payload': copy.deepcopy(payload),
+                'fetched_at': now
+            }
+        return payload
+
+
 def _calculate_rsi(closes, period=14):
     if len(closes) <= period:
         return None
@@ -449,7 +631,9 @@ def _canonical_company_name(symbol, provider_name=None):
 
 
 def _normalize_period(period):
-    return (period or '1y').strip().lower()
+    normalized = (period or '1y').strip().lower()
+    supported = {'1d', '1w', '1m', '3m', '6m', 'ytd', '1y', '3y', '5y', 'max', '7d'}
+    return normalized if normalized in supported else '1y'
 
 
 def normalize_exchange(exchange):
@@ -501,6 +685,86 @@ def get_exchange_symbols(exchange='NSE'):
     return list(fallback_symbols)
 
 
+def _search_company_provider(query, exchange):
+    import yfinance as yf
+
+    results = _run_yf_call(
+        yf.Search,
+        query,
+        max_results=10,
+        news_count=0,
+        lists_count=0,
+        timeout=10,
+        raise_errors=True,
+    )
+    quotes = getattr(results, 'quotes', [])
+    if not isinstance(quotes, list):
+        return []
+    suffix = get_exchange_suffix(exchange)
+    companies = []
+    seen_symbols = set()
+
+    for quote in quotes:
+        if not isinstance(quote, dict):
+            continue
+        provider_symbol = str(quote.get('symbol') or '').strip().upper()
+        if not provider_symbol.endswith(suffix):
+            continue
+        symbol = provider_symbol[:-len(suffix)]
+        name = next(
+            (
+                value.strip()
+                for value in (quote.get('longname'), quote.get('shortname'))
+                if isinstance(value, str) and value.strip()
+            ),
+            None,
+        )
+        if not symbol or not name or symbol in seen_symbols:
+            continue
+        seen_symbols.add(symbol)
+        companies.append({
+            'symbol': symbol,
+            'name': name.strip(),
+            'exchange': normalize_exchange(exchange),
+        })
+        if len(companies) == 8:
+            break
+    return companies
+
+
+def get_company_search_results(query, exchange='NSE'):
+    normalized_query = ' '.join((query or '').strip().split())
+    normalized_exchange = normalize_exchange(exchange)
+    cache_key = (normalized_exchange, normalized_query.casefold())
+    now = time_module.monotonic()
+
+    with _company_search_cache_lock:
+        cached = _company_search_cache.get(cache_key)
+        if cached and now - cached['fetched_at'] < COMPANY_SEARCH_CACHE_TTL_SECONDS:
+            return copy.deepcopy(cached['results'])
+
+    results = _search_company_provider(normalized_query, normalized_exchange)
+    fetched_at = time_module.monotonic()
+    with _company_search_cache_lock:
+        expired_keys = [
+            key for key, entry in _company_search_cache.items()
+            if fetched_at - entry['fetched_at'] >= COMPANY_SEARCH_CACHE_TTL_SECONDS
+        ]
+        for key in expired_keys:
+            _company_search_cache.pop(key, None)
+        if len(_company_search_cache) >= COMPANY_SEARCH_CACHE_MAX_ENTRIES:
+            oldest_key = min(
+                _company_search_cache,
+                key=lambda key: _company_search_cache[key]['fetched_at'],
+            )
+            _company_search_cache.pop(oldest_key, None)
+        _company_search_cache[cache_key] = {
+            'fetched_at': fetched_at,
+            'results': copy.deepcopy(results),
+        }
+    return results
+
+
 def _stock_cache_key(symbol, period, preferred_exchange='NSE'):
     return (_normalize_symbol(symbol), _normalize_period(period), normalize_exchange(preferred_exchange))
 
@@ -524,6 +788,7 @@ def _build_stock_payload(stock):
         'price_summary': stock.get('price_summary') or {},
         'company_essentials': stock.get('company_essentials') or {},
         'stock_profile': profile,
+        'financials': stock.get('financials') or _normalize_income_statements({}),
         'data_status': stock.get('data_status', 'partial'),
         'data_status_message': stock.get('data_status_message', ''),
         'data_sources': stock.get('data_sources') or [],
@@ -578,6 +843,7 @@ def _build_empty_stock_payload(symbol):
             'sales_growth': 'N/A',
             'profit_growth': 'N/A'
         },
+        'financials': _normalize_income_statements({}),
         'stock_profile': {
             'company_name': base_meta.get('name', symbol_upper),
             'sector': base_meta.get('sector', 'N/A'),
@@ -947,6 +1213,10 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
         yq_financial = _safe_yq_section(yq_modules.get('financialData'))
         yq_price = _safe_yq_section(yq_modules.get('price'))
         yq_quote = _safe_yq_section(yq_modules.get('quoteType'))
+        financials = _normalize_income_statements(
+            yq_modules,
+            yq_price.get('currency') or info.get('financialCurrency') or 'INR'
+        )
         yq_empty_sections = [
             name for name, section in (
                 ('summaryProfile', yq_profile),
@@ -1065,6 +1335,19 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
             'industry': yq_profile.get('industryDisp') or info.get('industry'),
             'summary': yq_profile.get('longBusinessSummary') or '',
             'website': yq_profile.get('website') or info.get('website'),
+            'phone': yq_profile.get('phone') or info.get('phone'),
+            'address': ', '.join(
+                str(part) for part in (
+                    yq_profile.get('address1'),
+                    yq_profile.get('address2'),
+                    yq_profile.get('city'),
+                    yq_profile.get('state'),
+                    yq_profile.get('zip'),
+                    yq_profile.get('country')
+                ) if part
+            ),
+            'employees': yq_profile.get('fullTimeEmployees') or info.get('fullTimeEmployees'),
+            'currency': yq_price.get('currency') or info.get('financialCurrency') or 'INR',
             'exchange': exchange_name,
             'market_state': yq_price.get('marketState') or ''
         }
@@ -1111,6 +1394,8 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
             data_sources.append(current_price_source)
         if yq_has_metadata:
             data_sources.append('Yahooquery metadata')
+        if financials['status'] == 'available':
+            data_sources.append(financials['source'])
         if yf_has_metadata:
             data_sources.append('Yahoo Finance metadata')
 
@@ -1149,6 +1434,7 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
             'stock_profile': company_info,
             'price_summary': price_summary,
             'company_essentials': company_essentials,
+            'financials': financials,
             'current_price': current_price,
             'previous_close': previous_close,
             'price_change': change,
@@ -1210,6 +1496,7 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
         'stock_profile': result_payload.get('stock_profile', {}),
         'price_summary': result_payload.get('price_summary', {}),
         'company_essentials': result_payload.get('company_essentials', {}),
+        'financials': result_payload.get('financials') or _normalize_income_statements({}),
         'current_price': result_payload.get('current_price'),
         'previous_close': result_payload.get('previous_close'),
         'price_change': result_payload.get('price_change'),
@@ -1711,6 +1998,13 @@ def dashboard():
     return render_template("dashboard.html", **context)
 
 
+@app.route('/company')
+def company_page():
+    if (FRONTEND_DIST / 'index.html').is_file():
+        return send_from_directory(FRONTEND_DIST, 'index.html')
+    return jsonify(error='Company research UI is not built. Run `cd frontend && npm run build`.'), 503
+
+
 @app.route('/api/home')
 def home_data():
     return jsonify(
@@ -1749,6 +2043,99 @@ def dashboard_data():
         peer_stocks=context['peer_stocks']
     )
 
+
+@app.route('/api/company')
+def company_data():
+    symbol = request.args.get('symbol', 'RELIANCE').strip().split(',')[0].strip()
+    symbol = _normalize_symbol(symbol) or 'RELIANCE'
+    requested_exchange = normalize_exchange(request.args.get('exchange'))
+    try:
+        stock = get_stock_payload_snapshot(
+            symbol,
+            period='1y',
+            preferred_exchange=requested_exchange
+        )
+    except Exception as exc:
+        app.logger.warning(
+            'Company snapshot failed for %s (%s): %s',
+            symbol,
+            type(exc).__name__,
+            str(exc).replace('\n', ' ')[:200]
+        )
+        stock = _build_empty_stock_payload(symbol)
+        stock['data_status_message'] = 'Market data providers could not return a company snapshot.'
+    selected_exchange = normalize_exchange(
+        stock.get('stock_profile', {}).get('exchange') or requested_exchange
+    )
+    exchange_fallback = (
+        stock.get('current_price') is not None
+        and selected_exchange != requested_exchange
+    )
+    profile = stock.get('stock_profile') or {}
+    financials = get_company_financials(
+        symbol,
+        selected_exchange,
+        profile.get('currency') or 'INR'
+    )
+    stock['financials'] = financials
+    if financials['status'] == 'available':
+        stock['data_sources'] = list(dict.fromkeys(
+            (stock.get('data_sources') or []) + [financials['source']]
+        ))
+
+    return jsonify(
+        symbol=symbol,
+        requested_exchange=requested_exchange,
+        selected_exchange=selected_exchange,
+        exchange_fallback=exchange_fallback,
+        stock=stock,
+        company_profile=profile,
+        financials=financials,
+        shareholding={
+            'status': 'unavailable',
+            'source': None,
+            'as_of': None,
+            'periods': [],
+            'message': (
+                'No dependable India-specific promoter, FII, DII, and public ownership '
+                'breakdown is available from the configured providers.'
+            )
+        },
+        peers={
+            'status': 'unavailable',
+            'source': None,
+            'companies': [],
+            'selection_method': None,
+            'message': (
+                'A verified industry peer set is not available; popular or frequently searched '
+                'symbols are not presented as comparable companies.'
+            )
+        },
+        related_activity={
+            'status': 'unavailable',
+            'news': [],
+            'filings': [],
+            'corporate_actions': [],
+            'message': 'No news, exchange filings, announcements, or corporate-action feed is configured.'
+        },
+        segments={
+            'status': 'unavailable',
+            'items': [],
+            'message': 'The configured providers do not supply a verified business-segment breakdown.'
+        },
+        management={
+            'status': 'unavailable',
+            'executives': [],
+            'message': 'Verified executive biographies and contacts are not available from the configured providers.'
+        },
+        data_status=stock.get('data_status', 'unavailable'),
+        data_status_message=stock.get('data_status_message', ''),
+        data_sources=stock.get('data_sources', []),
+        data_updated_at=stock.get('data_updated_at'),
+        data_checked_at=stock.get('data_checked_at'),
+    )
+
+
 @app.route("/index_data")
 def index_data():
     try:
@@ -1782,6 +2169,33 @@ def exchange_symbols():
     return response
 
 
+@app.route('/api/company-search')
+def company_search():
+    query = ' '.join(request.args.get('query', '').split())
+    exchange = normalize_exchange(request.args.get('exchange'))
+    if len(query) < 2:
+        return jsonify(error='Enter at least two characters to search company names.'), 400
+    if len(query) > 80:
+        return jsonify(error='Company search terms must be 80 characters or fewer.'), 400
+
+    try:
+        companies = get_company_search_results(query, exchange)
+    except Exception as exc:
+        app.logger.warning(
+            'Company-name search failed for %r (%s): %s',
+            query,
+            type(exc).__name__,
+            str(exc).replace('\n', ' ')[:200],
+        )
+        return jsonify(error='Company-name search is temporarily unavailable.'), 502
+
+    return jsonify(
+        exchange=exchange,
+        source='Yahoo Finance search',
+        companies=companies,
+    )
+
+
 @app.route("/chart_data")
 def chart_data():
     symbol = request.args.get("symbol", "RELIANCE").strip().split(",")[0].strip()
@@ -1793,7 +2207,10 @@ def chart_data():
     return jsonify(
         hist_json=stock["hist_json"],
         data_status=stock.get('data_status', 'unknown'),
-        data_status_message=stock.get('data_status_message', '')
+        data_status_message=stock.get('data_status_message', ''),
+        data_sources=stock.get('data_sources', []),
+        data_updated_at=stock.get('data_updated_at'),
+        data_checked_at=stock.get('data_checked_at')
     )
 
 @app.route("/stock_data")

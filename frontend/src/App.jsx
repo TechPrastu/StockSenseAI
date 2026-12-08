@@ -3,20 +3,22 @@ import HomePage from './components/HomePage.jsx';
 import SiteHeader from './components/SiteHeader.jsx';
 import { useTheme } from './useTheme.js';
 
-const StockDashboard = lazy(() => import('./components/StockDashboard.jsx'));
+const CompanyResearchPage = lazy(() => import('./components/CompanyResearchPage.jsx'));
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
-  const isDashboard = window.location.pathname.replace(/\/+$/, '') === '/dashboard';
-  return isDashboard
+  const isResearchPage = ['/company', '/dashboard'].includes(
+    window.location.pathname.replace(/\/+$/, ''),
+  );
+  return isResearchPage
     ? (
       <Suspense fallback={
         <div className="site-shell">
-          <SiteHeader activePage="dashboard" theme={theme} onToggleTheme={toggleTheme} />
-          <main><div className="state-card loading-state" role="status"><span className="spinner" />Loading stock analysis…</div></main>
+          <SiteHeader activePage="research" theme={theme} onToggleTheme={toggleTheme} />
+          <main><div className="state-card loading-state" role="status"><span className="spinner" />Loading company research…</div></main>
         </div>
       }>
-        <StockDashboard theme={theme} onToggleTheme={toggleTheme} />
+        <CompanyResearchPage theme={theme} onToggleTheme={toggleTheme} />
       </Suspense>
     )
     : <HomePage theme={theme} onToggleTheme={toggleTheme} />;
