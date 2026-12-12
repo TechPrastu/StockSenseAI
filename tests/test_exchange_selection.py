@@ -357,6 +357,43 @@ class TestDashboardExchangeFallback(unittest.TestCase):
 
 
 class TestStockPriceFallback(unittest.TestCase):
+    @patch('stock_web_app.get_nse')
+    @patch('yahooquery.Ticker')
+    @patch('yfinance.Ticker')
+    def test_missing_history_close_is_json_null_in_company_research(
+        self,
+        mock_yfinance_ticker,
+        _mock_yahooquery_ticker,
+        mock_get_nse
+    ):
+        import pandas as pd
+
+        history = pd.DataFrame(
+            {'Close': [100.0, float('nan')], 'Volume': [100, 200]},
+            index=pd.to_datetime(['2026-12-10', '2026-12-11'])
+        )
+        history.index.name = 'Date'
+        mock_yfinance_ticker.return_value.history.return_value = history
+        mock_yfinance_ticker.return_value.info = {}
+        mock_get_nse.return_value.get_quote.return_value = {}
+
+        result = get_stock_data('NANPRICE')
+        self.assertIsNone(result['hist_json'][-1]['Close'])
+
+        with patch('stock_web_app.get_stock_payload_snapshot', return_value=result), \
+             patch('stock_web_app.get_company_financials', return_value={
+                 'status': 'unavailable',
+                 'source': None,
+             }):
+            response = app.test_client().get('/api/company?symbol=NANPRICE&exchange=NSE')
+
+        self.assertEqual(response.status_code, 200)
+        payload = json.loads(
+            response.get_data(as_text=True),
+            parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)),
+        )
+        self.assertIsNone(payload['stock']['hist_json'][-1]['Close'])
+
     def test_yfinance_calls_do_not_redirect_stderr_between_threads(self):
         original_stderr = sys.stderr
         first_entered = threading.Event()

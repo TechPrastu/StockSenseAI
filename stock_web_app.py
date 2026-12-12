@@ -1327,7 +1327,9 @@ def get_stock_data(symbol, period='7d', table_period='7d', preferred_exchange='N
         if 'Volume' not in hist.columns:
             hist['Volume'] = 0
 
-        hist_data = hist[['Date', 'Close', 'Volume']].to_dict(orient='records')
+        history_rows = hist[['Date', 'Close', 'Volume']].astype(object)
+        history_rows = history_rows.where(pd.notna(history_rows), None)
+        hist_data = history_rows.to_dict(orient='records')
 
         try:
             if yahoo_provider_failed:
