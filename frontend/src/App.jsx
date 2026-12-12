@@ -4,12 +4,27 @@ import SiteHeader from './components/SiteHeader.jsx';
 import { useTheme } from './useTheme.js';
 
 const CompanyResearchPage = lazy(() => import('./components/CompanyResearchPage.jsx'));
+const AccountPage = lazy(() => import('./components/AccountPage.jsx'));
+const InstrumentResearchPage = lazy(() => import('./components/InstrumentResearchPage.jsx'));
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
-  const isResearchPage = ['/company', '/dashboard'].includes(
-    window.location.pathname.replace(/\/+$/, ''),
-  );
+  const path = window.location.pathname.replace(/\/+$/, '');
+  const isResearchPage = ['/company', '/dashboard'].includes(path);
+  if (path === '/instrument') {
+    return (
+      <Suspense fallback={<main><div className="state-card loading-state" role="status">Loading instrument research…</div></main>}>
+        <InstrumentResearchPage theme={theme} onToggleTheme={toggleTheme} />
+      </Suspense>
+    );
+  }
+  if (path === '/account') {
+    return (
+      <Suspense fallback={<main><div className="state-card loading-state" role="status">Loading account…</div></main>}>
+        <AccountPage theme={theme} onToggleTheme={toggleTheme} />
+      </Suspense>
+    );
+  }
   return isResearchPage
     ? (
       <Suspense fallback={

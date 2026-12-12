@@ -14,6 +14,7 @@ export default function SiteHeader({ activePage, theme, onToggleTheme }) {
         <a className={activePage === 'research' ? 'active' : ''} href="/company?symbol=RELIANCE&exchange=NSE">
           Research
         </a>
+        <a className={activePage === 'account' ? 'active' : ''} href="/account">My account</a>
       </nav>
 
       <button

@@ -10,8 +10,18 @@ import json
 from pathlib import Path
 import os
 from urllib.parse import urlsplit
+import secrets
+
+from account_api import account_api
+from account_data import init_account_storage
 
 app = Flask(__name__)
+app_secret = os.environ.get('SECRET_KEY')
+if os.environ.get('STOCKSENSE_ENV', '').lower() == 'production' and not app_secret:
+    raise RuntimeError('Production requires a configured SECRET_KEY.')
+app.config['SECRET_KEY'] = app_secret or secrets.token_hex(32)
+init_account_storage(app)
+app.register_blueprint(account_api)
 app.logger.setLevel(logging.INFO)
 _nse = None
 _stock_predictor = None
@@ -2180,6 +2190,14 @@ def company_page():
     if (FRONTEND_DIST / 'index.html').is_file():
         return send_from_directory(FRONTEND_DIST, 'index.html')
     return jsonify(error='Company research UI is not built. Run `cd frontend && npm run build`.'), 503
+
+
+@app.route('/account')
+@app.route('/instrument')
+def account_or_instrument_page():
+    if (FRONTEND_DIST / 'index.html').is_file():
+        return send_from_directory(FRONTEND_DIST, 'index.html')
+    return jsonify(error='Account UI is not built. Run `cd frontend && npm run build`.'), 503
 
 
 @app.route('/api/home')

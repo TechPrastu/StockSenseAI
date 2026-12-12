@@ -1,5 +1,8 @@
 Flask
+Flask-Session
+Flask-SQLAlchemy
 gunicorn
+psycopg[binary]
 yfinance
 nsetools
 pandas
