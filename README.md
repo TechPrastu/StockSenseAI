@@ -106,6 +106,38 @@ Then open `http://127.0.0.1:5000/`. If `frontend/dist` is absent, Flask continue
 legacy templates. `VITE_API_BASE_URL` can be set at build time when the frontend is hosted separately;
 the API host must allow requests from that frontend origin.
 
+### Accounts and private portfolios
+
+Open `/account` to register or sign in. Registration uses a username and a password of at least
+12 characters. An optional mobile number is stored as an unverified profile identifier; it is not
+used to sign in and no SMS or phone verification is provided. Passwords are stored as Werkzeug
+password hashes. Account sessions are server-side and use the configured relational database; all
+state-changing account requests require a CSRF token.
+
+Locally, account data defaults to SQLite at `instance/account_data.sqlite3`. Set `SECRET_KEY` and
+`DATABASE_URL` using the names in `.env.example` when configuring another environment. On startup,
+the initial account schema is created with SQLAlchemy `create_all`; there is no migration history yet.
+Back up the account database independently from market-data caches before deploying schema changes.
+
+**Production requires durable PostgreSQL.** Configure `DATABASE_URL` with a PostgreSQL connection
+URL and set a long, random `SECRET_KEY` in the deployment's secret environment. The Render Blueprint
+marks both values as operator-supplied secrets. If `DATABASE_URL` is absent in production, private
+account APIs return 503 rather than using the service's ephemeral filesystem; public market research
+continues to work. The currently configured Render Free service does not provision durable PostgreSQL
+storage on its own, so provision and attach a durable database before enabling user accounts. Do not
+use a SQLite file on Render's ephemeral filesystem for private user data.
+
+Portfolios and a separate watchlist support stocks, ETFs, and mutual funds as distinct instrument
+types. Holdings preserve the entered quantity and optional average cost; unavailable values remain
+unavailable. Current market research providers are equity-focused, so the portfolio MVP does not
+claim reliable ETF or mutual-fund history/technical analysis. No prices or returns are inferred from
+holdings.
+
+**CAS import is not enabled.** CDSL/NSDL CAS PDFs vary by depository, export version, and encryption.
+The file extension alone does not establish a validated parser. The account page clearly marks import
+as unavailable until a synthetic, non-sensitive representative PDF fixture can validate one specific
+variant. This release has no upload endpoint and stores no statement files or CAS contents.
+
 ### Deploy from GitHub for access on any device
 
 GitHub stores the source code, while Render runs the Flask web server. The root-level `render.yaml`

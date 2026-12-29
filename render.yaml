@@ -18,6 +18,10 @@ services:
         value: 3.12.3
       - key: STOCKSENSE_ENV
         value: production
+      - key: SECRET_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
       - key: APP_DEPLOY_REGION
         value: oregon
       - key: APP_COUNTRY_CODE
